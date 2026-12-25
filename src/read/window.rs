@@ -42,7 +42,8 @@ fn describe(window: HWND) -> Option<Window> {
         let owner = match class(window).as_str() {
             // Cửa sổ Windows dựng thay cho cửa sổ bị treo. Tên lớp: CHƯA XÁC MINH, sẽ kiểm tra khi
             // làm tab Tiến trình.
-            "Ghost" => return None,
+            // `Progman` là nền Desktop.
+            "Ghost" | "Progman" => return None,
             // Khung của app Microsoft Store; app thật nằm trong cửa sổ con.
             "ApplicationFrameWindow" => FindWindowExW(
                 Some(window),

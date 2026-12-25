@@ -45,6 +45,8 @@ jobs:
         with:
           name: giao-dien
           path: shots
+      - name: Thử tab Tiến trình
+        run: ./scripts/thu-giao-dien.ps1
       - name: Xuất số liệu
         run: |
           $app = Start-Process "target/$env:TARGET/release/qctaskmanager.exe" -ArgumentList "--xuat", "so-lieu.txt" -Wait -PassThru

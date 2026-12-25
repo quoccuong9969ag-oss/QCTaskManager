@@ -1,6 +1,9 @@
 //! Bọc các lời gọi Windows dùng chung.
 
+pub mod event;
+pub mod file_info;
 pub mod handle;
+pub mod icon;
 pub mod version;
 
 use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;

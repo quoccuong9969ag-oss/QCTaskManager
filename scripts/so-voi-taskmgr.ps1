@@ -170,11 +170,10 @@ function Select-Tab($Window, $Index) {
     if ($now -ne $Index) { throw "Không chuyển được sang tab thứ $($Index + 1)" }
 }
 
-function Test-Open($Name, $Path, $HasList, $Label) {
+function Test-Open($Name, $Path, $Label) {
     $opened = Open-App $Path
     try {
         Add-Sample $Name "${Label}: hiện cửa sổ (ms)" $opened.WindowMs
-        if (-not $HasList) { return }
         $rows = Wait-Rows $opened 15
         if ($null -eq $rows) {
             # Người dùng có thể đã đặt Task Manager mở ở tab khác, khi đó không có danh sách nào để chờ.
@@ -194,7 +193,7 @@ function Test-Load($Name, $Path, $Tabs) {
     try {
         Start-Sleep -Seconds 2
         $null = [Win]::SetWindowPos($opened.Window, [IntPtr]::Zero, 40, 40, 1000, 640, 0x14)
-        # App chưa có tab nào thì đo cửa sổ của nó ở dòng của tab Tiến trình.
+        # QCTaskManager mới có một tab nên không phải chuyển.
         $list = $Tabs
         if (-not $Tabs) { $list = , @("Tiến trình", 0) }
         foreach ($tab in $list) {
@@ -220,8 +219,8 @@ $upMinutes = ((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTim
 if ($LanDau) {
     if ($upMinutes -gt 15 -and -not $Nhanh) { throw "Máy đã bật $([math]::Round($upMinutes)) phút. Hãy chọn Start > Power > Restart (không phải Shut down), rồi chạy lại file này ngay" }
     Write-Host "Đang đo tốc độ mở, dưới 3 phút. Đừng dùng máy trong lúc này."
-    Test-Open $own $Exe $false "Lần đầu sau khi bật máy"
-    Test-Open "Task Manager" $taskmgr $true "Lần đầu sau khi bật máy"
+    Test-Open $own $Exe "Lần đầu sau khi bật máy"
+    Test-Open "Task Manager" $taskmgr "Lần đầu sau khi bật máy"
 } else {
     # Mở một lần không tính, để cả hai app đều ở tình trạng "mở lại" và Task Manager về tab Tiến trình.
     $warm = Open-App $taskmgr
@@ -232,8 +231,8 @@ if ($LanDau) {
 }
 foreach ($run in 1..$Runs) {
     Write-Host "Lượt $run/$Runs"
-    Test-Open "Task Manager" $taskmgr $true "Mở lại"
-    Test-Open $own $Exe $false "Mở lại"
+    Test-Open "Task Manager" $taskmgr "Mở lại"
+    Test-Open $own $Exe "Mở lại"
     if ($LanDau) { continue }
     Test-Load "Task Manager" $taskmgr $tabs
     Test-Load $own $Exe $null
@@ -262,8 +261,21 @@ $report = @(
     "",
     "| Chỉ số | Task Manager | $own |", "|---|---|---|"
 )
-foreach ($what in $samples.What | Select-Object -Unique) { $report += "| $what | $(Show-Value 'Task Manager' $what) | $(Show-Value $own $what) |" }
+$wins = 0; $losses = New-Object Collections.ArrayList
+foreach ($what in $samples.What | Select-Object -Unique) {
+    $report += "| $what | $(Show-Value 'Task Manager' $what) | $(Show-Value $own $what) |"
+    # GetProcessTimes chỉ để đối chiếu; lúc hiện cửa sổ trống chưa tính là mở xong.
+    if ($what -like "*GetProcessTimes*" -or $what -like "*hiện cửa sổ*") { continue }
+    $theirs, $ours = foreach ($name in "Task Manager", $own) {
+        Median @($samples | Where-Object { $_.App -eq $name -and $_.What -eq $what -and $null -ne $_.Value } | ForEach-Object { $_.Value })
+    }
+    if ($null -eq $theirs -or $null -eq $ours) { continue }
+    # Mục B3: khi thu nhỏ thì "không nhiều hơn" là đạt, các chỉ số khác phải ít hơn hẳn.
+    if ($ours -lt $theirs -or ($ours -eq $theirs -and $what -like "*thu nhỏ*")) { $wins++ } else { $null = $losses.Add($what) }
+}
 $report += "| File exe (MB) | $([math]::Round((Get-Item $taskmgr).Length / 1MB, 2)) | $([math]::Round((Get-Item $Exe).Length / 1MB, 2)) |"
+$report += ""
+$report += "QCTaskManager thắng $wins chỉ số, thua $($losses.Count)$(if ($losses.Count) { ': ' + ($losses -join '; ') })."
 if ($notes.Count) { $report += ""; $report += $notes }
 $report | Out-File $Out -Encoding utf8
 $report | Write-Host

@@ -6,3 +6,4 @@ pub mod process;
 pub mod service;
 pub mod system;
 pub mod window;
+pub mod worker;

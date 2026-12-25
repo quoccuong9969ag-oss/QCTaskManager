@@ -1,6 +1,8 @@
 //! Tính toán trên số liệu đã đọc. Không gọi Windows nên thử được ở mọi hệ điều hành.
 
 pub mod group;
+pub mod list;
+pub mod text;
 
 use std::collections::HashMap;
 use std::sync::Arc;

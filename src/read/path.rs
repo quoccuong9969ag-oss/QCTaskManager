@@ -1,7 +1,7 @@
 //! Đường dẫn exe của một tiến trình, kể cả tiến trình hệ thống khi app không có quyền quản trị.
 
-use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::Arc;
 
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
 use windows::Win32::Foundation::{HANDLE, UNICODE_STRING};
@@ -10,7 +10,7 @@ use windows::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImag
 use windows::core::{HSTRING, PWSTR};
 
 use super::service;
-use crate::model::{Key, drive_path, service_exe};
+use crate::model::{drive_path, service_exe};
 use crate::win::handle::Handle;
 
 /// Độ dài lớn nhất của một đường dẫn Windows.
@@ -34,13 +34,12 @@ pub enum Source {
     System,
 }
 
-type Found = Option<(String, Source)>;
+pub type Found = Option<(Arc<str>, Source)>;
 
-/// Tìm và nhớ đường dẫn, để không đọc lại ở mỗi nhịp.
+/// Tìm đường dẫn. Mỗi lần tìm tốn thời gian nên bên gọi phải nhớ kết quả.
 pub struct Finder {
     drives: Vec<(String, String)>,
     windows: String,
-    known: HashMap<Key, Found>,
 }
 
 impl Finder {
@@ -48,24 +47,27 @@ impl Finder {
         Self {
             drives: drives(),
             windows: crate::win::windows_folder().unwrap_or_else(|| r"C:\Windows".to_owned()),
-            known: HashMap::new(),
         }
     }
 
-    /// `services` là tên các dịch vụ chạy trong tiến trình này.
-    pub fn find(&mut self, key: Key, services: &[&str]) -> Found {
-        if let Some(found) = self.known.get(&key) {
-            return found.clone();
-        }
-        let found = from_process(key.pid)
+    /// File có nằm trong thư mục Windows không.
+    pub fn is_in_windows(&self, path: &str) -> bool {
+        let folder = self.windows.len();
+        path.get(..folder)
+            .is_some_and(|start| start.eq_ignore_ascii_case(&self.windows))
+            && path[folder..].starts_with('\\')
+    }
+
+    /// `service` là tên một dịch vụ chạy trong tiến trình này.
+    pub fn find(&self, pid: u32, service: Option<&str>) -> Found {
+        let (path, source) = from_process(pid)
             .map(|path| (path, Source::Process))
             .or_else(|| {
-                let command = service::command(services.first()?).ok()?;
+                let command = service::command(service?).ok()?;
                 Some((service_exe(&command, &self.windows)?, Source::Service))
             })
-            .or_else(|| Some((from_system(key.pid, &self.drives)?, Source::System)));
-        self.known.insert(key, found.clone());
-        found
+            .or_else(|| Some((from_system(pid, &self.drives)?, Source::System)))?;
+        Some((path.into(), source))
     }
 }
 
@@ -162,7 +164,7 @@ mod tests {
             .iter()
             .find(|p| p.key.pid == std::process::id())
             .unwrap();
-        let (path, source) = Finder::new().find(me.key, &[]).unwrap();
+        let (path, source) = Finder::new().find(me.key.pid, None).unwrap();
         assert_eq!(source, Source::Process);
         assert_eq!(
             path.to_lowercase(),
