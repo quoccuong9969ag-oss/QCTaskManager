@@ -34,12 +34,22 @@ if (Get-Process taskmgr, qctaskmanager -ErrorAction SilentlyContinue) { throw "H
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type @"
-using System; using System.Runtime.InteropServices;
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
 public static class Win {
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w, int command);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr w);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr a, IntPtr b);
+    delegate bool Visit(IntPtr w, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Visit visit, IntPtr data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder name, int size);
+    public static string ClassOf(IntPtr w) { var name = new StringBuilder(256); GetClassName(w, name, name.Capacity); return name.ToString(); }
+    public static IntPtr[] Children(IntPtr parent) {
+        var found = new List<IntPtr>();
+        EnumChildWindows(parent, (w, data) => { found.Add(w); return true; }, IntPtr.Zero);
+        return found.ToArray();
+    }
 }
 "@
 
@@ -48,7 +58,7 @@ $CT = [Windows.Automation.ControlType]
 $below = [Windows.Automation.TreeScope]::Descendants
 function New-TypeCondition($Type) { New-Object Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $Type) }
 $isRow = New-Object Windows.Automation.OrCondition(@((New-TypeCondition $CT::DataItem), (New-TypeCondition $CT::ListItem), (New-TypeCondition $CT::TreeItem)))
-$isTab = New-TypeCondition $CT::TabItem
+$isTabBar = New-Object Windows.Automation.PropertyCondition($AE::AutomationIdProperty, "tabctrl")
 
 # Đếm loại phần tử trong cửa sổ, để biết vì sao không nhận ra danh sách hay tab.
 function Show-Elements($Window) {
@@ -106,13 +116,14 @@ function Measure-Load($App) {
 $samples = New-Object Collections.ArrayList
 function Add-Sample($App, $What, $Value) { $null = $samples.Add([pscustomobject]@{ App = $App; What = $What; Value = $Value }) }
 
-# Task Manager: thứ tự tab cố định trên Windows 10, tên tab đổi theo ngôn ngữ nên chọn theo vị trí.
-$tabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Chi tiết", 5))
+# Tên tab đổi theo ngôn ngữ nên chọn theo vị trí. Chi tiết luôn đứng áp chót:
+# Windows 10 có 7 tab, bản Server có 5 (không có Lịch sử ứng dụng và Khởi động).
+$tabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Chi tiết", -2))
 
 # Đang ở chế độ "Ít chi tiết hơn" thì không có tab: bấm nút mở rộng. Task Manager nhớ chế độ này khi đóng.
 function Expand-Taskmgr($Window) {
     $root = $AE::FromHandle($Window)
-    if ($root.FindAll($below, $isTab).Count) { return }
+    if ($root.FindFirst($below, $isTabBar)) { return }
     $named = New-Object Windows.Automation.PropertyCondition($AE::AutomationIdProperty, "CBExpandoButtonImage")
     $button = $root.FindFirst($below, $named)
     if ($null -eq $button) { return }
@@ -121,9 +132,23 @@ function Expand-Taskmgr($Window) {
 }
 
 function Select-Tab($Window, $Index) {
-    $found = $AE::FromHandle($Window).FindAll($below, $isTab)
-    if ($found.Count -ne 7) { Show-Elements $Window; throw "Thấy $($found.Count) tab thay vì 7. Mở Task Manager, bấm 'More details', đóng lại rồi chạy lại file đo" }
-    $found[$Index].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $bar = [Win]::Children($Window) | Where-Object { [Win]::ClassOf($_) -eq "SysTabControl32" } | Select-Object -First 1
+    $count = if ($bar) { [int][Win]::SendMessage($bar, 0x1304, [IntPtr]::Zero, [IntPtr]::Zero) } else { 0 } # TCM_GETITEMCOUNT
+    if ($count -notin 5, 7) {
+        [Win]::Children($Window) | ForEach-Object { Write-Host "  $([Win]::ClassOf($_))" }
+        throw "Thấy $count tab thay vì 7. Mở Task Manager, bấm 'More details', đóng lại rồi chạy lại file đo"
+    }
+    if ($Index -lt 0) { $Index += $count }
+    $null = [Win]::SendMessage($bar, 0x1330, [IntPtr]$Index, [IntPtr]::Zero) # TCM_SETCURFOCUS
+    Start-Sleep -Milliseconds 500
+    $now = [int][Win]::SendMessage($bar, 0x130B, [IntPtr]::Zero, [IntPtr]::Zero) # TCM_GETCURSEL
+    if ($now -ne $Index) { throw "Không chuyển được sang tab thứ $($Index + 1)" }
+    # Danh sách cột của tab đang mở, để biết đã đổi tab thật.
+    if ($Nhanh) {
+        $header = New-TypeCondition $CT::HeaderItem
+        $names = $AE::FromHandle($Window).FindAll($below, $header) | ForEach-Object { $_.Current.Name }
+        Write-Host "Tab $($Index + 1)/${count}: $($names -join ', ')"
+    }
 }
 
 function Test-App($Name, $Path, $Tabs) {
@@ -137,8 +162,8 @@ function Test-App($Name, $Path, $Tabs) {
         }
         if ($LanDau) { return }
         $null = [Win]::SetWindowPos($opened.Window, [IntPtr]::Zero, 40, 40, 1000, 640, 0x14)
-        foreach ($tab in $(if ($Tabs) { $Tabs } else { , @("Tiến trình", -1) })) {
-            if ($tab[1] -ge 0) { Select-Tab $opened.Window $tab[1] }
+        foreach ($tab in $(if ($Tabs) { $Tabs } else { , @("Tiến trình", 0) })) {
+            if ($Tabs) { Select-Tab $opened.Window $tab[1] }
             $load = Measure-Load $opened.Process
             Add-Sample $Name "CPU, tab $($tab[0]) (% toàn máy)" $load.Cpu
             Add-Sample $Name "RAM riêng, tab $($tab[0]) (MB)" $load.Ram
@@ -156,7 +181,7 @@ $own = "QCTaskManager $((Get-Item $Exe).VersionInfo.FileVersion)"
 if (-not $LanDau) {
     # Mở một lần không tính, để cả hai app đều ở tình trạng "mở lại" và Task Manager về tab Tiến trình.
     $warm = Open-App $taskmgr
-    try { $null = Wait-Rows $warm 5; Expand-Taskmgr $warm.Window; if ($Nhanh) { Show-Elements $warm.Window }; Select-Tab $warm.Window 0; Start-Sleep -Seconds 1 } finally { Close-App $warm.Process }
+    try { $null = Wait-Rows $warm 5; Expand-Taskmgr $warm.Window; Select-Tab $warm.Window 0; Start-Sleep -Seconds 1 } finally { Close-App $warm.Process }
     $warm = Open-App $Exe; Close-App $warm.Process
     $minutes = [math]::Ceiling($Runs * 6 * ($CpuSeconds + $SettleSeconds) / 60)
     Write-Host "Đang đo, khoảng $minutes phút. Đừng dùng máy trong lúc này."
