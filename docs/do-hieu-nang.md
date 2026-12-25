@@ -76,3 +76,39 @@ Máy đã bật 94 phút. Số lượt: 3, mỗi lần đo CPU 10 giây. Số đ
 | CPU theo GetProcessTimes, khi thu nhỏ (%) | 0 (0.078; 0; 0) | 0 (0; 0; 0) |
 | Mở lại: riêng một lần dò khi đã mở xong (ms) | 144 (144; 136) | Chưa có |
 | File exe (MB) | 1.29 | 0.49 |
+
+### Tốc độ mở, sau khi sửa
+
+Bản này hiện khung cửa sổ trước, vẽ danh sách, rồi mới kích hoạt cửa sổ. Bộ đo dò cửa sổ liên tục, không ngủ giữa hai lần như bảng trên.
+
+- **Hiện cửa sổ:** 33 ms so với 55 ms. Lượt chậm nhất của QCTaskManager (37 ms) nhanh hơn lượt nhanh nhất của Task Manager (53 ms).
+- **Danh sách có dữ liệu:** 114 ms so với 476 ms. Một lần dò Task Manager tốn khoảng 210 ms; trừ hết phần này thì Task Manager vẫn cần khoảng 266 ms.
+- **Chưa đo:** lần mở đầu tiên sau khi bật máy.
+
+Kết quả đo 25/12/2026 22:43 (chỉ tốc độ mở)
+Windows build 19044, 2 nhân, 4 luồng, RAM 7.9 GB, 138 tiến trình
+Máy đã bật 13 phút. Số lượt: 15, mỗi lần đo CPU 60 giây. Số đầu là số giữa, trong ngoặc là từng lượt.
+
+| Chỉ số | Task Manager | QCTaskManager 0.3.0 |
+|---|---|---|
+| Mở lại: hiện cửa sổ (ms) | 55 (56; 54; 54; 55; 56; 56; 53; 58; 56; 56; 54; 55; 54; 55; 54) | 33 (34; 34; 34; 33; 33; 33; 37; 33; 32; 33; 33; 33; 33; 33; 33) |
+| Mở lại: danh sách có dữ liệu (ms) | 476 (490; 502; 471; 475; 480; 490; 470; 478; 466; 471; 475; 472; 476; 495; 478) | 114 (125; 90; 91; 92; 92; 109; 117; 115; 114; 116; 90; 111; 122; 119; 119) |
+| Mở lại: danh sách có dữ liệu, sớm nhất có thể (ms) | 55 (56; 54; 54; 55; 56; 56; 53; 58; 56; 56; 54; 55; 54; 55; 54) | 34 (36; 34; 34; 33; 33; 35; 39; 35; 34; 35; 33; 34; 34; 35; 35) |
+| Mở lại: riêng một lần dò khi đã mở xong (ms) | 210 (233; 212; 211; 220; 206; 205; 213; 220; 208; 210; 213; 207; 205; 163; 210) | Chưa có |
+| File exe (MB) | 1.29 | 0.5 |
+
+QCTaskManager thắng 2 chỉ số, thua 0.
+
+Từng khâu lúc mở QCTaskManager, tính từ khi Windows tạo tiến trình:
+
+```
+   17.3 ms  Windows nạp xong app
+   45.8 ms  Tạo cửa sổ
+   56.9 ms  Hiện khung
+   84.2 ms  Tạo tab, danh sách, ô tìm
+   99.6 ms  Phông, sắp chỗ
+  101.2 ms  Lấy danh sách đã đọc
+  127.5 ms  Vẽ lần đầu
+  158.1 ms  Kích hoạt
+  158.3 ms  Danh sách có dữ liệu
+```
