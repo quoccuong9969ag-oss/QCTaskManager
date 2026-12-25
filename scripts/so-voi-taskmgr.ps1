@@ -199,6 +199,13 @@ function Test-Open($Name, $Path, $Label) {
         }
         Add-Sample $Name "${Label}: danh sách có dữ liệu (ms)" $rows.Ms
         Add-Sample $Name "${Label}: danh sách có dữ liệu, sớm nhất có thể (ms)" $rows.Earliest
+        # Dò lại khi app đã rảnh: nếu nhanh thì phần chờ ở trên là do app bận, không phải do cách dò chậm.
+        if ($rows -and $Name -eq "Task Manager") {
+            Start-Sleep -Seconds 2
+            $probe = [Diagnostics.Stopwatch]::StartNew()
+            $null = $AE::FromHandle($opened.Window).FindAll($below, $isRow).Count
+            Add-Sample $Name "${Label}: riêng một lần dò khi đã mở xong (ms)" ([math]::Round($probe.Elapsed.TotalMilliseconds))
+        }
     } finally { Close-App $opened.Process }
 }
 
@@ -280,7 +287,7 @@ $wins = 0; $losses = New-Object Collections.ArrayList
 foreach ($what in $samples.What | Select-Object -Unique) {
     $report += "| $what | $(Show-Value 'Task Manager' $what) | $(Show-Value $own $what) |"
     # Các dòng chỉ để đối chiếu; lúc hiện cửa sổ trống chưa tính là mở xong.
-    if ($what -like "*GetProcessTimes*" -or $what -like "*sớm nhất*" -or $what -like "*hiện cửa sổ*") { continue }
+    if ($what -like "*GetProcessTimes*" -or $what -like "*sớm nhất*" -or $what -like "*lần dò*" -or $what -like "*hiện cửa sổ*") { continue }
     $theirs, $ours = foreach ($name in "Task Manager", $own) {
         Median @($samples | Where-Object { $_.App -eq $name -and $_.What -eq $what -and $null -ne $_.Value } | ForEach-Object { $_.Value })
     }
