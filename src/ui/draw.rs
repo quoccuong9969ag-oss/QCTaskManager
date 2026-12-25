@@ -2,12 +2,14 @@
 
 use windows::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    COLOR_WINDOW, COLOR_WINDOWTEXT, DC_BRUSH, DC_PEN, DRAW_TEXT_FORMAT, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DrawFocusRect, DrawTextW, FillRect,
-    GetStockObject, GetSysColor, HBRUSH, HDC, Polyline, SelectObject, SetBkMode, SetDCBrushColor,
-    SetDCPenColor, SetTextColor, TRANSPARENT,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, DC_BRUSH, DC_PEN, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, DrawFocusRect, DrawTextW, ETO_CLIPPED, ETO_OPAQUE, ExtTextOutW,
+    FillRect, GetStockObject, GetSysColor, GetTextMetricsW, HBRUSH, HDC, Polyline, RectVisible,
+    SelectObject, SetBkColor, SetBkMode, SetDCBrushColor, SetDCPenColor, SetTextAlign,
+    SetTextColor, TA_RIGHT, TEXT_ALIGN_OPTIONS, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{HIMAGELIST, ILD_TRANSPARENT, ImageList_Draw};
+use windows::core::PCWSTR;
 
 use super::scale;
 
@@ -109,36 +111,38 @@ pub unsafe fn row(
                 ..row
             };
             left = cell.right;
+            // Ô không đổi nằm ngoài vùng phải vẽ. Vẽ chữ là phần tốn CPU nhất nên bỏ qua chúng.
+            if !RectVisible(dc, &cell).as_bool() {
+                continue;
+            }
             let back = match (is_selected, cells.levels) {
                 (true, _) => SELECTED,
                 (false, Some(levels)) if column > 0 => HEAT[levels[column - 1].min(4)],
                 _ => window,
             };
-            fill(dc, cell, back);
             let ink = if back == window { normal } else { DARK };
+            let content = &cells.texts[column];
+            if column > 0 {
+                SetTextColor(dc, ink);
+                number(dc, content, cell, layout.padding, back);
+                continue;
+            }
+            fill(dc, cell, back);
+            let indent = if cells.is_member { layout.icon_size } else { 0 };
             let mut text = cell;
             text.right -= layout.padding;
-            let mut format = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
-            if column > 0 {
-                text.left += layout.padding;
-                format |= DT_RIGHT;
-                SetTextColor(dc, ink);
-            } else {
-                let indent = if cells.is_member { layout.icon_size } else { 0 };
-                text.left += match is_heading {
-                    true => layout.padding,
-                    false => layout.text + indent,
-                };
-                format |= DT_LEFT;
-                SetTextColor(dc, if is_heading { HEADING } else { ink });
-                arrow(dc, cell, layout, cells.arrow);
-                if let Some(icon) = cells.icon {
-                    let top = (cell.top + cell.bottom - layout.icon_size) / 2;
-                    let at = cell.left + layout.icon + indent;
-                    let _ = ImageList_Draw(icons, icon, dc, at, top, ILD_TRANSPARENT);
-                }
+            text.left += match is_heading {
+                true => layout.padding,
+                false => layout.text + indent,
+            };
+            SetTextColor(dc, if is_heading { HEADING } else { ink });
+            arrow(dc, cell, layout, cells.arrow);
+            if let Some(icon) = cells.icon {
+                let top = (cell.top + cell.bottom - layout.icon_size) / 2;
+                let at = cell.left + layout.icon + indent;
+                let _ = ImageList_Draw(icons, icon, dc, at, top, ILD_TRANSPARENT);
             }
-            draw_text(dc, &cells.texts[column], text, format);
+            name(dc, content, text);
         }
         let rest = RECT { left, ..row };
         if rest.left < rest.right {
@@ -159,11 +163,36 @@ unsafe fn fill(dc: HDC, area: RECT, color: COLORREF) {
     }
 }
 
-unsafe fn draw_text(dc: HDC, text: &str, mut area: RECT, format: DRAW_TEXT_FORMAT) {
+/// Số canh phải. Nền và chữ được vẽ trong một lệnh nên không nháy.
+unsafe fn number(dc: HDC, text: &str, area: RECT, padding: i32, back: COLORREF) {
+    let text: Vec<u16> = text.encode_utf16().collect();
+    let mut metrics = TEXTMETRICW::default();
+    // SAFETY: `dc` còn dùng được; chữ, khung và số đo là biến cục bộ. Chuỗi có đúng độ dài đã báo.
+    unsafe {
+        let _ = GetTextMetricsW(dc, &mut metrics);
+        let top = (area.top + area.bottom - metrics.tmHeight) / 2;
+        SetBkColor(dc, back);
+        let old = SetTextAlign(dc, TA_RIGHT);
+        let _ = ExtTextOutW(
+            dc,
+            area.right - padding,
+            top,
+            ETO_OPAQUE | ETO_CLIPPED,
+            Some(&area),
+            PCWSTR(text.as_ptr()),
+            text.len() as u32,
+            None,
+        );
+        SetTextAlign(dc, TEXT_ALIGN_OPTIONS(old));
+    }
+}
+
+unsafe fn name(dc: HDC, text: &str, mut area: RECT) {
     if text.is_empty() || area.left >= area.right {
         return;
     }
     let mut text: Vec<u16> = text.encode_utf16().collect();
+    let format = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | DT_LEFT;
     // SAFETY: `dc` còn dùng được; chữ và khung là biến cục bộ.
     unsafe { DrawTextW(dc, &mut text, &mut area, format) };
 }

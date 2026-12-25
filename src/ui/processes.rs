@@ -93,7 +93,9 @@ pub fn start(
     on_tick: impl Fn() + Send + 'static,
     on_details: impl Fn() + Send + 'static,
 ) -> Result<()> {
-    let extended = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize;
+    // Không dùng LVS_EX_DOUBLEBUFFER: khi đó danh sách vẽ vào ảnh đệm nên không biết ô nào thật sự
+    // phải vẽ lại, và mỗi nhịp sẽ vẽ hết các dòng đang thấy.
+    let extended = LVS_EX_FULLROWSELECT as isize;
     send(
         controls.list,
         LVM_SETEXTENDEDLISTVIEWSTYLE,
