@@ -145,7 +145,7 @@ $own = "QCTaskManager $((Get-Item $Exe).VersionInfo.FileVersion)"
 if (-not $LanDau) {
     # Mở một lần không tính, để cả hai app đều ở tình trạng "mở lại" và Task Manager về tab Tiến trình.
     $warm = Open-App $taskmgr
-    try { $null = Wait-Rows $warm 10; Select-Tab $warm.Window 0; Start-Sleep -Seconds 1 } finally { Close-App $warm.Process }
+    try { $null = Wait-Rows $warm 10; if ($Nhanh) { Show-Elements $warm.Window }; Select-Tab $warm.Window 0; Start-Sleep -Seconds 1 } finally { Close-App $warm.Process }
     $warm = Open-App $Exe; Close-App $warm.Process
     $minutes = [math]::Ceiling($Runs * 6 * ($CpuSeconds + $SettleSeconds) / 60)
     Write-Host "Đang đo, khoảng $minutes phút. Đừng dùng máy trong lúc này."

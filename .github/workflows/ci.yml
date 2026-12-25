@@ -27,7 +27,8 @@ jobs:
       - run: cargo test --locked --target $env:TARGET
 
   build:
-    runs-on: windows-latest
+    # Task Manager của bản 2022 cùng giao diện với Windows 10; bản mới hơn có giao diện của Windows 11.
+    runs-on: windows-2022
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
