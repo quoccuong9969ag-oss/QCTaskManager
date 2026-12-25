@@ -17,7 +17,7 @@ pub struct DelayLoadInfo {
 type Hook = unsafe extern "system" fn(u32, *const DelayLoadInfo) -> *mut c_void;
 
 /// `dliNotePreLoadLibrary`: sắp nạp một DLL; trả về handle thì phần nạp mặc định bị bỏ qua.
-const BEFORE_LOAD: u32 = 2;
+const BEFORE_LOAD: u32 = 1;
 
 /// Phần nạp mặc định tìm cả trong thư mục của app, nên DLL giả đặt cạnh file exe có thể được nạp.
 /// Hàm này chỉ cho nạp từ System32.
