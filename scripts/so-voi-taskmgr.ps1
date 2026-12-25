@@ -41,6 +41,12 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr w);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr a, IntPtr b);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
+    public static ulong Cycles(IntPtr process) {
+        ulong cycles;
+        if (!QueryProcessCycleTime(process, out cycles)) throw new System.ComponentModel.Win32Exception();
+        return cycles;
+    }
     delegate bool Visit(IntPtr w, IntPtr data);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Visit visit, IntPtr data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder name, int size);
@@ -98,17 +104,23 @@ function Close-App($App) {
     if (-not $App.WaitForExit(5000)) { $App.Kill(); $App.WaitForExit() }
 }
 
+$cyclesPerMs = (Get-ItemProperty "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0")."~MHz" * 1000
 function Measure-Load($App) {
     Start-Sleep -Seconds $SettleSeconds
+    # GetProcessTimes nhảy từng nấc 15,6 ms nên có thể bỏ sót hết các lần thức dậy ngắn và cho ra 0.
+    # Vì vậy số chính lấy từ chu kỳ CPU thật; số của GetProcessTimes ghi kèm để đối chiếu.
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $App.Refresh(); $before = $App.TotalProcessorTime.TotalMilliseconds
+    $App.Refresh(); $before = $App.TotalProcessorTime.TotalMilliseconds; $cycles = [Win]::Cycles($App.Handle)
     Start-Sleep -Seconds $CpuSeconds
-    $App.Refresh(); $used = $App.TotalProcessorTime.TotalMilliseconds - $before
-    $cpu = 100 * $used / ($watch.Elapsed.TotalMilliseconds * [Environment]::ProcessorCount)
+    $App.Refresh(); $used = $App.TotalProcessorTime.TotalMilliseconds - $before; $cycles = [Win]::Cycles($App.Handle) - $cycles
+    $total = $watch.Elapsed.TotalMilliseconds * [Environment]::ProcessorCount
+    $ticks = 100 * $used / $total
+    $cpu = 100 * $cycles / $cyclesPerMs / $total
     # Bộ đếm "Working Set - Private" của Windows, không phải số do app tự hiện.
     $memory = Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($App.Id)"
     [pscustomobject]@{
         Cpu = [math]::Round($cpu, 3)
+        Ticks = [math]::Round($ticks, 3)
         Ram = $(if ($memory) { [math]::Round($memory.WorkingSetPrivate / 1MB, 2) } else { $null })
     }
 }
@@ -162,10 +174,14 @@ function Test-App($Name, $Path, $Tabs) {
         }
         if ($LanDau) { return }
         $null = [Win]::SetWindowPos($opened.Window, [IntPtr]::Zero, 40, 40, 1000, 640, 0x14)
-        foreach ($tab in $(if ($Tabs) { $Tabs } else { , @("Tiến trình", 0) })) {
+        # App chưa có tab nào thì đo cửa sổ của nó ở dòng của tab Tiến trình.
+        $list = $Tabs
+        if (-not $Tabs) { $list = , @("Tiến trình", 0) }
+        foreach ($tab in $list) {
             if ($Tabs) { Select-Tab $opened.Window $tab[1] }
             $load = Measure-Load $opened.Process
             Add-Sample $Name "CPU, tab $($tab[0]) (% toàn máy)" $load.Cpu
+            Add-Sample $Name "CPU theo GetProcessTimes, tab $($tab[0]) (%)" $load.Ticks
             Add-Sample $Name "RAM riêng, tab $($tab[0]) (MB)" $load.Ram
         }
         # Lần mở sau phải bắt đầu ở tab Tiến trình, vì Task Manager nhớ tab cuối.
@@ -173,7 +189,9 @@ function Test-App($Name, $Path, $Tabs) {
         $null = [Win]::ShowWindow($opened.Window, 6)
         Start-Sleep -Milliseconds 500
         if (-not [Win]::IsIconic($opened.Window)) { throw "Không thu nhỏ được $Name" }
-        Add-Sample $Name "CPU, khi thu nhỏ (% toàn máy)" (Measure-Load $opened.Process).Cpu
+        $load = Measure-Load $opened.Process
+        Add-Sample $Name "CPU, khi thu nhỏ (% toàn máy)" $load.Cpu
+        Add-Sample $Name "CPU theo GetProcessTimes, khi thu nhỏ (%)" $load.Ticks
     } finally { Close-App $opened.Process }
 }
 
