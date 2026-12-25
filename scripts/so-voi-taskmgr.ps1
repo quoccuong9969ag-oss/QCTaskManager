@@ -1,0 +1,187 @@
+﻿# So QCTaskManager với Task Manager theo mục B3 của PLAN.md: thời gian mở, RAM riêng, CPU.
+# Chạy bằng quyền quản trị. Chỉ đọc số liệu; chỉ mở và đóng hai app cần đo.
+#   -Nhanh    đo ngắn, chỉ để thử script trên máy ảo GitHub. Không dùng để kết luận.
+#   -LanDau   chỉ đo một lần mở, chạy ngay sau khi khởi động lại máy.
+param(
+    [string]$Exe = "",
+    [string]$Out = "",
+    [int]$Runs = 5,
+    [int]$CpuSeconds = 60,
+    [int]$SettleSeconds = 10,
+    [switch]$Nhanh,
+    [switch]$LanDau
+)
+$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+if ($Nhanh) { $Runs = 1; $CpuSeconds = 5; $SettleSeconds = 3 }
+if ($LanDau) { $Runs = 1 }
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $Exe) {
+    $Exe = @("$here\qctaskmanager.exe", "$here\..\target\x86_64-pc-windows-msvc\release\qctaskmanager.exe") |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+if (-not $Exe) { throw "Không thấy qctaskmanager.exe cạnh file đo" }
+$Exe = (Resolve-Path $Exe).Path
+if (-not $Out) { $Out = "$here\ket-qua-do$(if ($LanDau) { '-lan-dau' }).txt" }
+
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin) { throw "Phải chạy bằng quyền quản trị" }
+$redirect = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe"
+if ((Test-Path $redirect) -and (Get-Item $redirect).GetValue("Debugger")) { throw "Task Manager đang bị app khác thay thế, không đo được" }
+$taskmgr = "$env:SystemRoot\System32\taskmgr.exe"
+if ((Get-Item $taskmgr).VersionInfo.CompanyName -ne "Microsoft Corporation") { throw "taskmgr.exe không phải bản của Microsoft" }
+if (Get-Process taskmgr, qctaskmanager -ErrorAction SilentlyContinue) { throw "Hãy đóng Task Manager và QCTaskManager rồi chạy lại" }
+
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class Win {
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w, int command);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr w);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
+}
+"@
+
+$AE = [Windows.Automation.AutomationElement]
+$CT = [Windows.Automation.ControlType]
+$below = [Windows.Automation.TreeScope]::Descendants
+function New-TypeCondition($Type) { New-Object Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $Type) }
+$isRow = New-Object Windows.Automation.OrCondition(@((New-TypeCondition $CT::DataItem), (New-TypeCondition $CT::ListItem), (New-TypeCondition $CT::TreeItem)))
+$isTab = New-TypeCondition $CT::TabItem
+
+# Đếm loại phần tử trong cửa sổ, để biết vì sao không nhận ra danh sách hay tab.
+function Show-Elements($Window) {
+    $root = $AE::FromHandle($Window)
+    $root.FindAll($below, [Windows.Automation.Condition]::TrueCondition) | Select-Object -First 60 | ForEach-Object {
+        Write-Host "  $($_.Current.ControlType.ProgrammaticName) | $($_.Current.AutomationId) | $($_.Current.ClassName)"
+    }
+}
+
+function Open-App($Path) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $app = Start-Process $Path -PassThru
+    $null = $app.Handle # Giữ handle để vẫn đọc được số sau này.
+    while ($true) {
+        $app.Refresh()
+        if ($app.HasExited) { throw "App tự thoát, mã $($app.ExitCode)" }
+        if ($app.MainWindowHandle -ne 0 -and [Win]::IsWindowVisible($app.MainWindowHandle)) { break }
+        if ($watch.Elapsed.TotalSeconds -gt 30) { $app.Kill(); throw "Quá 30 giây chưa hiện cửa sổ" }
+        Start-Sleep -Milliseconds 5
+    }
+    [pscustomobject]@{ Process = $app; Window = $app.MainWindowHandle; Watch = $watch; WindowMs = [math]::Round($watch.Elapsed.TotalMilliseconds) }
+}
+
+# Cùng một cách cho mọi app: danh sách có từ 5 dòng trở lên thì coi là đã có dữ liệu.
+function Wait-Rows($Opened, $Seconds) {
+    $root = $AE::FromHandle($Opened.Window)
+    while ($Opened.Watch.Elapsed.TotalSeconds -lt $Seconds) {
+        if ($root.FindAll($below, $isRow).Count -ge 5) { return [math]::Round($Opened.Watch.Elapsed.TotalMilliseconds) }
+        Start-Sleep -Milliseconds 10
+    }
+    $null
+}
+
+function Close-App($App) {
+    if ($App.HasExited) { return }
+    $null = $App.CloseMainWindow()
+    if (-not $App.WaitForExit(5000)) { $App.Kill(); $App.WaitForExit() }
+}
+
+function Measure-Load($App) {
+    Start-Sleep -Seconds $SettleSeconds
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $App.Refresh(); $before = $App.TotalProcessorTime.TotalMilliseconds
+    Start-Sleep -Seconds $CpuSeconds
+    $App.Refresh(); $used = $App.TotalProcessorTime.TotalMilliseconds - $before
+    $cpu = 100 * $used / ($watch.Elapsed.TotalMilliseconds * [Environment]::ProcessorCount)
+    # Bộ đếm "Working Set - Private" của Windows, không phải số do app tự hiện.
+    $memory = Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($App.Id)"
+    [pscustomobject]@{
+        Cpu = [math]::Round($cpu, 3)
+        Ram = $(if ($memory) { [math]::Round($memory.WorkingSetPrivate / 1MB, 2) } else { $null })
+    }
+}
+
+$samples = New-Object Collections.ArrayList
+function Add-Sample($App, $What, $Value) { $null = $samples.Add([pscustomobject]@{ App = $App; What = $What; Value = $Value }) }
+
+# Task Manager: thứ tự tab cố định trên Windows 10, tên tab đổi theo ngôn ngữ nên chọn theo vị trí.
+$tabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Chi tiết", 5))
+
+function Select-Tab($Window, $Index) {
+    $found = $AE::FromHandle($Window).FindAll($below, $isTab)
+    if ($found.Count -ne 7) { Show-Elements $Window; throw "Thấy $($found.Count) tab thay vì 7. Mở Task Manager, bấm 'More details', đóng lại rồi chạy lại file đo" }
+    $found[$Index].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+}
+
+function Test-App($Name, $Path, $Tabs) {
+    $opened = Open-App $Path
+    try {
+        Add-Sample $Name "Mở: hiện cửa sổ (ms)" $opened.WindowMs
+        if ($Tabs) {
+            $rows = Wait-Rows $opened 20
+            if ($null -eq $rows) { Write-Host "Không nhận ra danh sách của ${Name}:"; Show-Elements $opened.Window }
+            Add-Sample $Name "Mở: danh sách có dữ liệu (ms)" $rows
+        }
+        if ($LanDau) { return }
+        $null = [Win]::SetWindowPos($opened.Window, [IntPtr]::Zero, 40, 40, 1000, 640, 0x14)
+        foreach ($tab in $(if ($Tabs) { $Tabs } else { , @("Tiến trình", -1) })) {
+            if ($tab[1] -ge 0) { Select-Tab $opened.Window $tab[1] }
+            $load = Measure-Load $opened.Process
+            Add-Sample $Name "CPU, tab $($tab[0]) (% toàn máy)" $load.Cpu
+            Add-Sample $Name "RAM riêng, tab $($tab[0]) (MB)" $load.Ram
+        }
+        # Lần mở sau phải bắt đầu ở tab Tiến trình, vì Task Manager nhớ tab cuối.
+        if ($Tabs) { Select-Tab $opened.Window 0 }
+        $null = [Win]::ShowWindow($opened.Window, 6)
+        Start-Sleep -Milliseconds 500
+        if (-not [Win]::IsIconic($opened.Window)) { throw "Không thu nhỏ được $Name" }
+        Add-Sample $Name "CPU, khi thu nhỏ (% toàn máy)" (Measure-Load $opened.Process).Cpu
+    } finally { Close-App $opened.Process }
+}
+
+$own = "QCTaskManager $((Get-Item $Exe).VersionInfo.FileVersion)"
+if (-not $LanDau) {
+    # Mở một lần không tính, để cả hai app đều ở tình trạng "mở lại" và Task Manager về tab Tiến trình.
+    $warm = Open-App $taskmgr
+    try { $null = Wait-Rows $warm 10; Select-Tab $warm.Window 0; Start-Sleep -Seconds 1 } finally { Close-App $warm.Process }
+    $warm = Open-App $Exe; Close-App $warm.Process
+    $minutes = [math]::Ceiling($Runs * 6 * ($CpuSeconds + $SettleSeconds) / 60)
+    Write-Host "Đang đo, khoảng $minutes phút. Đừng dùng máy trong lúc này."
+}
+foreach ($run in 1..$Runs) {
+    Write-Host "Lượt $run/$Runs"
+    Test-App "Task Manager" $taskmgr $tabs
+    Test-App $own $Exe $null
+}
+
+function Median($Values) {
+    $sorted = @($Values | Sort-Object)
+    if ($sorted.Count -eq 0) { return $null }
+    $sorted[[math]::Floor($sorted.Count / 2)]
+}
+function Show-Value($App, $What) {
+    $all = @($samples | Where-Object { $_.App -eq $App -and $_.What -eq $What })
+    if ($all.Count -eq 0) { return "Chưa có" }
+    $good = @($all | Where-Object { $null -ne $_.Value } | ForEach-Object { $_.Value })
+    if ($good.Count -lt $all.Count) { return "Không đo được" }
+    "$(Median $good) ($($good -join '; '))"
+}
+
+$os = Get-CimInstance Win32_OperatingSystem
+$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+# Không ghi tên máy, tên người dùng hay đường dẫn, vì kết quả được đưa lên repo công khai.
+$report = @(
+    "Kết quả đo $(Get-Date -Format 'dd/MM/yyyy HH:mm')$(if ($Nhanh) { ' (đo nhanh, không dùng để kết luận)' })$(if ($LanDau) { ' (mở lần đầu sau khi bật máy)' })",
+    "Windows build $($os.BuildNumber), $($cpu.NumberOfCores) nhân, $([Environment]::ProcessorCount) luồng, RAM $([math]::Round($os.TotalVisibleMemorySize / 1MB, 1)) GB, $((Get-Process).Count) tiến trình",
+    "Máy đã bật $([math]::Round(((Get-Date) - $os.LastBootUpTime).TotalMinutes)) phút. Số lượt: $Runs, mỗi lần đo CPU $CpuSeconds giây. Số đầu là số giữa, trong ngoặc là từng lượt.",
+    "",
+    "| Chỉ số | Task Manager | $own |", "|---|---|---|"
+)
+foreach ($what in $samples.What | Select-Object -Unique) { $report += "| $what | $(Show-Value 'Task Manager' $what) | $(Show-Value $own $what) |" }
+$report += "| File exe (MB) | $([math]::Round((Get-Item $taskmgr).Length / 1MB, 2)) | $([math]::Round((Get-Item $Exe).Length / 1MB, 2)) |"
+$report | Out-File $Out -Encoding utf8
+$report | Write-Host
+if ($env:GITHUB_STEP_SUMMARY) { $report | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
+if (@($samples | Where-Object { $null -eq $_.Value }).Count) { throw "Có số không đo được" }
