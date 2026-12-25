@@ -61,7 +61,9 @@ jobs:
       # Máy ảo chỉ để thử script và phát hiện bản nặng hơn, không để kết luận thắng Task Manager.
       - name: Thử bộ đo với Task Manager
         shell: powershell
-        run: ./scripts/so-voi-taskmgr.ps1 -Nhanh
+        run: |
+          ./scripts/so-voi-taskmgr.ps1 -Nhanh
+          ./scripts/so-voi-taskmgr.ps1 -Nhanh -LanDau
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
