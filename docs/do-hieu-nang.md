@@ -44,3 +44,35 @@ Máy đã bật 1 phút. Số lượt: 5, mỗi lần đo CPU 60 giây. Số đ�
 | Mở lại: hiện cửa sổ (ms) | 55 (52; 66; 49; 55; 63) | 32 (30; 28; 32; 36; 39) |
 | Mở lại: danh sách có dữ liệu (ms) | 468 (464; 493; 458; 468; 486) | Chưa có |
 | File exe (MB) | 1.29 | 0.22 |
+
+## Máy đích, giai đoạn 2
+
+QCTaskManager 0.3.0 có tab Tiến trình. Bản đo ngắn: 3 lượt, mỗi lần đo CPU 10 giây, thay vì 5 lượt và 60 giây.
+
+- **Thắng:** CPU và RAM ở tab Tiến trình, CPU khi thu nhỏ. Ở cả ba chỉ số, lượt tệ nhất của QCTaskManager vẫn tốt hơn lượt tốt nhất của Task Manager.
+- **Thua:** thời gian hiện cửa sổ, 78 ms so với 57 ms. Mục B3 không bắt buộc chỉ số này.
+- **Thời gian danh sách có dữ liệu:** lần này không đo đủ cho Task Manager do lỗi script (đếm nhầm danh sách của tab khác, đã sửa). So với lần đo mở lại trước đó của Task Manager trên cùng máy là 468 ms, trong đó cách dò có thể chiếm tới 144 ms, thì 107 ms (chậm nhất 163 ms) vẫn nhanh hơn. Hai số này không đo cùng lúc.
+- **Chưa đo:** lần mở đầu tiên sau khi bật máy.
+
+Kết quả đo 25/12/2026 20:17
+Windows build 19044, 2 nhân, 4 luồng, RAM 7.9 GB, 144 tiến trình
+Máy đã bật 94 phút. Số lượt: 3, mỗi lần đo CPU 10 giây. Số đầu là số giữa, trong ngoặc là từng lượt.
+
+| Chỉ số | Task Manager | QCTaskManager 0.3.0 |
+|---|---|---|
+| Mở lại: hiện cửa sổ (ms) | 57 (70; 57; 54) | 78 (99; 78; 69) |
+| Mở lại: danh sách có dữ liệu (ms) | Không đo được | 107 (163; 100; 107) |
+| Mở lại: danh sách có dữ liệu, sớm nhất có thể (ms) | Không đo được | 79 (100; 79; 70) |
+| CPU, tab Tiến trình (% toàn máy) | 0.366 (0.848; 0.366; 0.263) | 0.1 (0.159; 0.1; 0.098) |
+| CPU theo GetProcessTimes, tab Tiến trình (%) | 0.078 (0.741; 0.078; 0) | 0 (0.195; 0; 0) |
+| RAM riêng, tab Tiến trình (MB) | 20.32 (20.91; 20.32; 19.14) | 5.89 (6.13; 5.89; 5.86) |
+| CPU, tab Hiệu năng (% toàn máy) | 0.564 (0.907; 0.564; 0.522) | Chưa có |
+| CPU theo GetProcessTimes, tab Hiệu năng (%) | 0.391 (0.703; 0.39; 0.391) | Chưa có |
+| RAM riêng, tab Hiệu năng (MB) | 19.57 (21.43; 19.57; 17.93) | Chưa có |
+| CPU, tab Chi tiết (% toàn máy) | 0.388 (0.919; 0.388; 0.336) | Chưa có |
+| CPU theo GetProcessTimes, tab Chi tiết (%) | 0.039 (0.819; 0.039; 0.039) | Chưa có |
+| RAM riêng, tab Chi tiết (MB) | 20.26 (21.91; 20.26; 19.08) | Chưa có |
+| CPU, khi thu nhỏ (% toàn máy) | 0.29 (0.396; 0.286; 0.29) | 0.001 (0.003; 0.001; 0.001) |
+| CPU theo GetProcessTimes, khi thu nhỏ (%) | 0 (0.078; 0; 0) | 0 (0; 0; 0) |
+| Mở lại: riêng một lần dò khi đã mở xong (ms) | 144 (144; 136) | Chưa có |
+| File exe (MB) | 1.29 | 0.49 |

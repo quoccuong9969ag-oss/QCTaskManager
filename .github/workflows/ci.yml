@@ -56,7 +56,7 @@ jobs:
       - name: Gói bản chạy và bộ đo
         run: |
           New-Item dist/goi -ItemType Directory | Out-Null
-          Copy-Item "target/$env:TARGET/release/qctaskmanager.exe", scripts/so-voi-taskmgr.ps1, scripts/1-do.bat, scripts/2-do-lan-dau.bat, scripts/3-xuat-so-lieu.bat, LICENSE, GIAY-PHEP-BEN-THU-BA.txt dist/goi
+          Copy-Item "target/$env:TARGET/release/qctaskmanager.exe", scripts/so-voi-taskmgr.ps1, scripts/1-do.bat, scripts/1-do-5-phut.bat, scripts/2-do-lan-dau.bat, scripts/3-xuat-so-lieu.bat, LICENSE, GIAY-PHEP-BEN-THU-BA.txt dist/goi
           Compress-Archive dist/goi/* dist/QCTaskManager.zip
           Remove-Item dist/goi -Recurse
           $hash = (Get-FileHash dist/QCTaskManager.zip -Algorithm SHA256).Hash.ToLower()

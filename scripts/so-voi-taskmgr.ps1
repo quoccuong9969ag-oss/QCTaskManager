@@ -110,7 +110,8 @@ function Wait-Rows($Opened, $Seconds) {
     $earliest = $Opened.WindowMs
     while ($Opened.Watch.Elapsed.TotalSeconds -lt $Seconds) {
         $start = [math]::Round($Opened.Watch.Elapsed.TotalMilliseconds)
-        $list = [Win]::Children($Opened.Window) | Where-Object { [Win]::ClassOf($_) -eq "SysListView32" } | Select-Object -First 1
+        # Task Manager cũng có SysListView32 ở các tab khác, nên chỉ tìm loại này trong app của mình.
+        $list = if ($Opened.Process.ProcessName -eq "qctaskmanager") { [Win]::Children($Opened.Window) | Where-Object { [Win]::ClassOf($_) -eq "SysListView32" } | Select-Object -First 1 }
         if ($list) {
             $isReady = [int][Win]::SendMessage($list, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero) -ge 5 # LVM_GETITEMCOUNT
             if ($isReady) { $null = [Win]::RedrawWindow($list, [IntPtr]::Zero, [IntPtr]::Zero, 0x101) } # RDW_INVALIDATE | RDW_UPDATENOW
@@ -283,11 +284,13 @@ $report = @(
     "",
     "| Chỉ số | Task Manager | $own |", "|---|---|---|"
 )
-$wins = 0; $losses = New-Object Collections.ArrayList
+$wins = 0; $losses = New-Object Collections.ArrayList; $missing = New-Object Collections.ArrayList
 foreach ($what in $samples.What | Select-Object -Unique) {
     $report += "| $what | $(Show-Value 'Task Manager' $what) | $(Show-Value $own $what) |"
-    # Các dòng chỉ để đối chiếu; lúc hiện cửa sổ trống chưa tính là mở xong.
-    if ($what -like "*GetProcessTimes*" -or $what -like "*sớm nhất*" -or $what -like "*lần dò*" -or $what -like "*hiện cửa sổ*") { continue }
+    # Các dòng chỉ để đối chiếu.
+    if ($what -like "*GetProcessTimes*" -or $what -like "*sớm nhất*" -or $what -like "*lần dò*") { continue }
+    # Thiếu dù chỉ một lượt thì không so.
+    if (@($samples | Where-Object { $_.What -eq $what -and $null -eq $_.Value }).Count) { $null = $missing.Add($what); continue }
     $theirs, $ours = foreach ($name in "Task Manager", $own) {
         Median @($samples | Where-Object { $_.App -eq $name -and $_.What -eq $what -and $null -ne $_.Value } | ForEach-Object { $_.Value })
     }
@@ -297,7 +300,7 @@ foreach ($what in $samples.What | Select-Object -Unique) {
 }
 $report += "| File exe (MB) | $([math]::Round((Get-Item $taskmgr).Length / 1MB, 2)) | $([math]::Round((Get-Item $Exe).Length / 1MB, 2)) |"
 $report += ""
-$report += "QCTaskManager thắng $wins chỉ số, thua $($losses.Count)$(if ($losses.Count) { ': ' + ($losses -join '; ') })."
+$report += "QCTaskManager thắng $wins chỉ số, thua $($losses.Count)$(if ($losses.Count) { ': ' + ($losses -join '; ') }).$(if ($missing.Count) { ' Không so được: ' + ($missing -join '; ') + '.' })"
 if ($notes.Count) { $report += ""; $report += $notes }
 $report | Out-File $Out -Encoding utf8
 $report | Write-Host
