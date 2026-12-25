@@ -7,7 +7,7 @@ Cách đo ở mục B3 của [PLAN.md](../PLAN.md), script `scripts/so-voi-taskm
 QCTaskManager 0.1.0 mới là cửa sổ trống, chưa đọc số liệu gì. Bảng này chỉ cho biết con số phải vượt qua, **không** chứng minh app nhẹ hơn Task Manager.
 
 Hai điểm yếu của lần đo này, đã sửa trong script:
-- Không nhận ra danh sách của Task Manager nên chưa có thời gian "danh sách có dữ liệu".
+- Task Manager trên máy này mở thẳng vào tab Hiệu năng nên chưa có thời gian "danh sách có dữ liệu". Số CPU và RAM từng tab không bị ảnh hưởng, vì script tự chuyển tab và kiểm tra lại trước khi đo.
 - Đo CPU ngay sau khi dùng UI Automation với cùng cửa sổ, nên số của Task Manager có thể cao hơn thật. Giai đoạn 2 phải đo lại cả hai app bằng script mới.
 
 Kết quả đo 25/12/2026 18:29

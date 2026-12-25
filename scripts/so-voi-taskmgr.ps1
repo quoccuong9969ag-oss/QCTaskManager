@@ -176,7 +176,14 @@ function Test-Open($Name, $Path, $HasList, $Label) {
         Add-Sample $Name "${Label}: hiện cửa sổ (ms)" $opened.WindowMs
         if (-not $HasList) { return }
         $rows = Wait-Rows $opened 15
-        if ($null -eq $rows -and -not $notes.Count) { Show-Elements $opened.Window }
+        if ($null -eq $rows) {
+            # Người dùng có thể đã đặt Task Manager mở ở tab khác, khi đó không có danh sách nào để chờ.
+            $bar = [Win]::Children($opened.Window) | Where-Object { [Win]::ClassOf($_) -eq "SysTabControl32" } | Select-Object -First 1
+            if ($bar -and [int][Win]::SendMessage($bar, 0x130B, [IntPtr]::Zero, [IntPtr]::Zero) -ne 0) {
+                throw "Task Manager đang mở ở tab khác. Trong Task Manager, chọn Options > Set default tab > Processes, đóng lại rồi chạy lại file đo"
+            }
+            if (-not $notes.Count) { Show-Elements $opened.Window }
+        }
         Add-Sample $Name "${Label}: danh sách có dữ liệu (ms)" $rows
     } finally { Close-App $opened.Process }
 }
