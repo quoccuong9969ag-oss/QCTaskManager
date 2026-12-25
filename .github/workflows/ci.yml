@@ -45,6 +45,12 @@ jobs:
         with:
           name: giao-dien
           path: shots
+      - name: Đo từng khâu lúc mở
+        run: |
+          foreach ($run in 1..5) {
+            Start-Process "target/$env:TARGET/release/qctaskmanager.exe" -ArgumentList "--do-mo", "mo-$run.txt" -Wait
+            "Lượt $run"; Get-Content "mo-$run.txt"
+          }
       - name: Thử tab Tiến trình
         run: ./scripts/thu-giao-dien.ps1
       - name: Xuất số liệu

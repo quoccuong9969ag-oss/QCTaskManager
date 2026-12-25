@@ -4,6 +4,8 @@ mod details;
 mod draw;
 mod processes;
 
+use std::ffi::OsString;
+
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, CreateFontIndirectW, HBRUSH, HFONT, UpdateWindow,
@@ -17,6 +19,8 @@ use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_F5};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
+
+use crate::win::startup;
 
 const CLASS_NAME: PCWSTR = w!("QCTaskManagerMain");
 const TITLE: PCWSTR = w!("QCTaskManager");
@@ -67,7 +71,7 @@ struct Controls {
 }
 
 /// Mở cửa sổ chính và chạy tới khi người dùng đóng. App đang mở thì đưa cửa sổ đó lên.
-pub fn run() -> Result<()> {
+pub fn run(timing: Option<OsString>) -> Result<()> {
     // SAFETY: các con trỏ truyền vào là hằng chuỗi tĩnh hoặc biến cục bộ còn sống khi gọi;
     // `window_proc` có đúng chữ ký mà Windows yêu cầu.
     unsafe {
@@ -112,7 +116,9 @@ pub fn run() -> Result<()> {
             Some(instance),
             None,
         )?;
+        startup::mark("Tạo cửa sổ");
         let controls = create_controls(window, instance)?;
+        startup::mark("Tạo tab, danh sách, ô tìm");
         let dpi = GetDpiForWindow(window) as i32;
         let target = window.0 as isize;
         let notify = move |message| {
@@ -139,11 +145,18 @@ pub fn run() -> Result<()> {
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
         layout(controls);
+        startup::mark("Phông, icon, luồng đọc, sắp chỗ");
         let _ = ShowWindow(window, SW_SHOWNORMAL);
+        startup::mark("Hiện cửa sổ");
         let _ = UpdateWindow(window);
+        startup::mark("Vẽ lần đầu");
         let _ = SetFocus(Some(controls.list));
-        message_loop(controls)
+        message_loop(controls)?;
     }
+    if let (Some(path), Some(report)) = (timing, startup::take()) {
+        std::fs::write(path, report).map_err(|_| Error::from_thread())?;
+    }
+    Ok(())
 }
 
 pub fn show_error(text: &str) {
@@ -398,6 +411,11 @@ extern "system" fn window_proc(
         match message {
             WM_TICK => {
                 processes::on_tick();
+                if startup::is_on() {
+                    let _ = UpdateWindow(window);
+                    startup::mark("Danh sách có dữ liệu và vẽ xong");
+                    let _ = DestroyWindow(window);
+                }
                 LRESULT(0)
             }
             WM_DETAILS => {

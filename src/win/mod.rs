@@ -4,6 +4,7 @@ pub mod event;
 pub mod file_info;
 pub mod handle;
 pub mod icon;
+pub mod startup;
 pub mod version;
 
 use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
