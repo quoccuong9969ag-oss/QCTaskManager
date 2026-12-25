@@ -6,7 +6,7 @@ use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
-static MARKS: Mutex<Option<Vec<(String, f64)>>> = Mutex::new(None);
+static MARKS: Mutex<Option<Vec<(&'static str, f64)>>> = Mutex::new(None);
 
 pub fn enable() {
     *MARKS.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vec::new());
@@ -20,13 +20,13 @@ pub fn is_on() -> bool {
 }
 
 /// Ghi lại lúc xong một khâu, tính từ khi Windows tạo tiến trình.
-pub fn mark(name: impl Into<String>) {
+pub fn mark(name: &'static str) {
     if let Some(marks) = MARKS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_mut()
     {
-        marks.push((name.into(), age().unwrap_or(f64::NAN)));
+        marks.push((name, age().unwrap_or(f64::NAN)));
     }
 }
 

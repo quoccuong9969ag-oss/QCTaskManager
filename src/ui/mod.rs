@@ -17,7 +17,7 @@ use windows::Win32::UI::Controls::{
     EM_SETCUEBANNER, ICC_LISTVIEW_CLASSES, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX,
     InitCommonControlsEx, NMHDR, TCIF_TEXT, TCITEMW, TCM_INSERTITEMW, WC_LISTVIEWW, WC_TABCONTROLW,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_F5};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
@@ -98,10 +98,6 @@ pub fn run(timing: Option<OsString>) -> Result<()> {
             }
         };
         let worker = Worker::start(SPEEDS[DEFAULT_SPEED].1, notify(WM_TICK))?;
-        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
-            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES,
-        });
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -118,6 +114,7 @@ pub fn run(timing: Option<OsString>) -> Result<()> {
         if RegisterClassExW(&class) == 0 {
             return Err(Error::from_thread());
         }
+        let system_dpi = GetDpiForSystem() as i32;
         let window = CreateWindowExW(
             WS_EX_CONTROLPARENT,
             CLASS_NAME,
@@ -125,47 +122,51 @@ pub fn run(timing: Option<OsString>) -> Result<()> {
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            WIDTH,
-            HEIGHT,
+            scale(WIDTH, system_dpi),
+            scale(HEIGHT, system_dpi),
             None,
             Some(create_menu()?),
             Some(instance),
             None,
         )?;
         startup::mark("Tạo cửa sổ");
-        let variant = std::env::var("QCTM_THU").unwrap_or_default();
-        if variant == "1" {
-            let _ = ShowWindow(window, SW_SHOWNORMAL);
-            startup::mark("THỬ 1: hiện khung trước");
-        }
-        if variant == "2" {
-            let _ = ShowWindow(window, SW_SHOWNA);
-            startup::mark("THỬ 2: hiện khung trước, chưa kích hoạt");
-        }
+        // Hiện khung ngay rồi mới dựng bên trong. Chưa kích hoạt ở đây, vì lúc đó Windows nạp bộ gõ
+        // và việc này lâu hơn cả phần dựng và vẽ danh sách.
+        let _ = ShowWindow(window, SW_SHOWNA);
+        startup::mark("Hiện khung");
+        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES,
+        });
         let controls = create_controls(window, instance)?;
         startup::mark("Tạo tab, danh sách, ô tìm");
         let dpi = GetDpiForWindow(window) as i32;
         processes::start(controls, dpi, worker, notify(WM_DETAILS))?;
         target.store(window.0 as isize, Ordering::Release);
-        let _ = SetWindowPos(
-            window,
-            None,
-            0,
-            0,
-            scale(WIDTH, dpi),
-            scale(HEIGHT, dpi),
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
+        if dpi != system_dpi {
+            let (width, height) = (scale(WIDTH, dpi), scale(HEIGHT, dpi));
+            let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(window, None, 0, 0, width, height, flags);
+        }
         layout(controls);
         startup::mark("Phông, sắp chỗ");
         // Luồng nào xong trước khi có cửa sổ thì không báo được, nên tự lấy ở đây.
         processes::on_tick();
         processes::on_details();
         startup::mark("Lấy danh sách đã đọc");
-        let _ = ShowWindow(window, SW_SHOWNORMAL);
-        startup::mark("Hiện cửa sổ");
+        for control in [
+            controls.tab,
+            controls.search,
+            controls.list,
+            controls.status,
+        ] {
+            let _ = ShowWindow(control, SW_SHOWNA);
+            let _ = UpdateWindow(control);
+        }
         let _ = UpdateWindow(window);
         startup::mark("Vẽ lần đầu");
+        let _ = SetForegroundWindow(window);
+        startup::mark("Kích hoạt");
         finish_timing(window);
         let _ = SetFocus(Some(controls.list));
         message_loop(controls)?;
@@ -182,7 +183,7 @@ fn finish_timing(window: HWND) {
         // SAFETY: cửa sổ còn sống.
         unsafe {
             let _ = UpdateWindow(window);
-            startup::mark("Danh sách có dữ liệu và vẽ xong");
+            startup::mark("Danh sách có dữ liệu");
             let _ = DestroyWindow(window);
         }
     }
@@ -289,7 +290,8 @@ fn create_controls(window: HWND, instance: HINSTANCE) -> Result<Controls> {
                 border,
                 class,
                 text,
-                WS_CHILD | WS_VISIBLE | style,
+                // Hiện ra sau khi đã xếp chỗ, để không phải vẽ nhiều lần.
+                WS_CHILD | style,
                 0,
                 0,
                 0,
@@ -437,13 +439,6 @@ extern "system" fn window_proc(
     // SAFETY: Windows gọi hàm này với `window` hợp lệ. Với từng thông điệp bên dưới,
     // `lparam` trỏ tới đúng cấu trúc nêu trong tài liệu và còn sống trong lúc xử lý.
     unsafe {
-        // THỬ TẠM
-        if startup::is_on() {
-            startup::mark(format!(
-                "    msg {message:#x} thấy={}",
-                IsWindowVisible(window).as_bool()
-            ));
-        }
         match message {
             WM_TICK => {
                 processes::on_tick();

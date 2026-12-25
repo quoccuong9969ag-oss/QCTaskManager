@@ -6,6 +6,7 @@ using System; using System.Runtime.InteropServices;
 public static class Ui {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr a, IntPtr b);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr a, string b);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr w, int id);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w, int command);
     [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr w, IntPtr area, IntPtr region, uint flags);
@@ -23,6 +24,9 @@ $helpers = @()
 $app = Start-Process $path -PassThru
 try {
     $null = $app.Handle
+    Start-Sleep -Seconds 1
+    $app.Refresh()
+    Assert "Mở lên là cửa sổ đang dùng" ([Ui]::GetForegroundWindow() -eq $app.MainWindowHandle) "$($app.MainWindowTitle)"
     # Thêm 200 tiến trình của chính bài thử để danh sách dài như máy đang nhiều việc.
     $helpers = @(foreach ($index in 1..200) { Start-Process ping -ArgumentList "-n 600 127.0.0.1" -WindowStyle Hidden -PassThru })
     Start-Sleep -Seconds 4

@@ -47,8 +47,7 @@ jobs:
           path: shots
       - name: Đo từng khâu lúc mở
         run: |
-          foreach ($run in 0, 0, 0, 1, 1, 2, 2) {
-            $env:QCTM_THU = $run
+          foreach ($run in 1..5) {
             Start-Process "target/$env:TARGET/release/qctaskmanager.exe" -ArgumentList "--do-mo", "mo-$run.txt" -Wait
             "Lượt $run"; Get-Content "mo-$run.txt"
           }
