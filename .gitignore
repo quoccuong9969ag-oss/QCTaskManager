@@ -1,0 +1,5 @@
+/target/
+*.exe
+*.pdb
+/shots/
+/ket-qua-do*
