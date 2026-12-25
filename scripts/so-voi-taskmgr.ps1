@@ -109,6 +109,17 @@ function Add-Sample($App, $What, $Value) { $null = $samples.Add([pscustomobject]
 # Task Manager: thứ tự tab cố định trên Windows 10, tên tab đổi theo ngôn ngữ nên chọn theo vị trí.
 $tabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Chi tiết", 5))
 
+# Đang ở chế độ "Ít chi tiết hơn" thì không có tab: bấm nút mở rộng. Task Manager nhớ chế độ này khi đóng.
+function Expand-Taskmgr($Window) {
+    $root = $AE::FromHandle($Window)
+    if ($root.FindAll($below, $isTab).Count) { return }
+    $named = New-Object Windows.Automation.PropertyCondition($AE::AutomationIdProperty, "CBExpandoButtonImage")
+    $button = $root.FindFirst($below, $named)
+    if ($null -eq $button) { return }
+    $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Seconds 3
+}
+
 function Select-Tab($Window, $Index) {
     $found = $AE::FromHandle($Window).FindAll($below, $isTab)
     if ($found.Count -ne 7) { Show-Elements $Window; throw "Thấy $($found.Count) tab thay vì 7. Mở Task Manager, bấm 'More details', đóng lại rồi chạy lại file đo" }
@@ -145,7 +156,7 @@ $own = "QCTaskManager $((Get-Item $Exe).VersionInfo.FileVersion)"
 if (-not $LanDau) {
     # Mở một lần không tính, để cả hai app đều ở tình trạng "mở lại" và Task Manager về tab Tiến trình.
     $warm = Open-App $taskmgr
-    try { $null = Wait-Rows $warm 10; if ($Nhanh) { Show-Elements $warm.Window }; Select-Tab $warm.Window 0; Start-Sleep -Seconds 1 } finally { Close-App $warm.Process }
+    try { $null = Wait-Rows $warm 5; Expand-Taskmgr $warm.Window; if ($Nhanh) { Show-Elements $warm.Window }; Select-Tab $warm.Window 0; Start-Sleep -Seconds 1 } finally { Close-App $warm.Process }
     $warm = Open-App $Exe; Close-App $warm.Process
     $minutes = [math]::Ceiling($Runs * 6 * ($CpuSeconds + $SettleSeconds) / 60)
     Write-Host "Đang đo, khoảng $minutes phút. Đừng dùng máy trong lúc này."
