@@ -5,6 +5,7 @@
 - Bấm đầu cột để sắp xếp, gõ vào ô tìm để lọc (Ctrl+F), F5 để làm mới ngay, chọn tốc độ làm mới trong thực đơn Xem.
 - Thu nhỏ cửa sổ thì app dừng đọc hẳn. Mở app lần nữa thì cửa sổ đang có được đưa lên.
 - Bản này chỉ xem, chưa đóng được app.
+- Cửa sổ hiện sớm hơn: danh sách được đọc trong lúc dựng cửa sổ, phần nặng của Windows chỉ nạp khi cần.
 - Bộ đo ghi thêm số chỉ số thắng, thua ở cuối file kết quả.
 
 ## 0.2.0

@@ -9,14 +9,14 @@ use crate::win::icon::Icon;
 
 pub enum Request {
     Name(Arc<str>),
-    /// Đường dẫn và cỡ icon.
-    Icon(Arc<str>, u32),
+    /// Đường dẫn và cỡ icon. Không có đường dẫn là icon chung cho app không có icon riêng.
+    Icon(Option<Arc<str>>, u32),
 }
 
 pub enum Detail {
     Name(Arc<str>, Option<String>),
     /// Kèm cỡ đã yêu cầu, để bỏ icon cũ khi màn hình đổi tỉ lệ.
-    Icon(Arc<str>, u32, Option<Icon>),
+    Icon(Option<Arc<str>>, u32, Option<Icon>),
 }
 
 pub struct Details {
@@ -39,7 +39,10 @@ impl Details {
                         Detail::Name(path, name)
                     }
                     Request::Icon(path, size) => {
-                        let icon = Icon::of_file(&path, size);
+                        let icon = match &path {
+                            Some(path) => Icon::of_file(path, size),
+                            None => Icon::generic(),
+                        };
                         Detail::Icon(path, size, icon)
                     }
                 };

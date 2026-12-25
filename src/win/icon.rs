@@ -54,3 +54,14 @@ impl Drop for Icon {
         let _ = unsafe { DestroyIcon(self.0) };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn co_icon_chung_tren_luong_nen() {
+        let has_icon = std::thread::spawn(|| Icon::generic().is_some()).join();
+        assert!(has_icon.unwrap());
+    }
+}

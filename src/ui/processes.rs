@@ -19,7 +19,6 @@ use crate::model::list::{self, Column, Id, Item, Kind, Row, SECTIONS, Title, Vie
 use crate::model::text;
 use crate::read::system;
 use crate::read::worker::{Tick, Worker};
-use crate::win::icon::Icon;
 
 /// Độ rộng ba cột số ở 96 DPI. Cột tên lấy phần còn lại.
 const NUMBER_WIDTHS: [i32; COLUMNS - 1] = [90, 100, 170];
@@ -55,6 +54,7 @@ struct State {
     spacer: HIMAGELIST,
     /// Vị trí trong `icons` theo đường dẫn; 0 là icon chung.
     icon_of: HashMap<Arc<str>, i32>,
+    has_generic_icon: bool,
 }
 
 impl Drop for State {
@@ -86,11 +86,14 @@ pub fn controls() -> Option<Controls> {
     with_state(|state| state.controls)
 }
 
+pub fn has_rows() -> bool {
+    with_state(|state| !state.rows.is_empty()) == Some(true)
+}
+
 pub fn start(
     controls: Controls,
     dpi: i32,
-    interval: u32,
-    on_tick: impl Fn() + Send + 'static,
+    worker: Worker,
     on_details: impl Fn() + Send + 'static,
 ) -> Result<()> {
     // Không dùng LVS_EX_DOUBLEBUFFER: khi đó danh sách vẽ vào ảnh đệm nên không biết ô nào thật sự
@@ -126,7 +129,7 @@ pub fn start(
         layout: Layout::new(dpi),
         widths: [0; COLUMNS],
         threads: system::threads(),
-        worker: Worker::start(interval, on_tick)?,
+        worker,
         details: Details::start(on_details),
         tick: None,
         titles: Vec::new(),
@@ -147,6 +150,7 @@ pub fn start(
         icons: HIMAGELIST::default(),
         spacer: HIMAGELIST::default(),
         icon_of: HashMap::new(),
+        has_generic_icon: false,
     }));
     apply_dpi(dpi);
     update_heads();
@@ -169,16 +173,17 @@ pub fn apply_dpi(dpi: i32) {
             ImageList_Create(1, scale(ROW_HEIGHT, dpi), ILC_COLOR32, 1, 1),
         )
     };
-    if let Some(icon) = Icon::generic() {
-        // SAFETY: bộ ảnh và icon còn sống; bộ ảnh giữ bản sao riêng.
-        unsafe { ImageList_ReplaceIcon(icons, -1, icon.handle()) };
-    }
+    // Để dành chỗ đầu cho icon chung. Lấy icon này phải nạp Shell nên làm ở luồng nền.
+    // SAFETY: bộ ảnh vừa được tạo.
+    let _ = unsafe { ImageList_SetImageCount(icons, 1) };
     let mut font = message_font(dpi);
     let new = (font, spacer);
     let Some(controls) = with_state(|state| {
         state.dpi = dpi;
         state.layout = layout;
         state.icon_of.clear();
+        state.has_generic_icon = false;
+        state.details.ask(Request::Icon(None, size as u32));
         state.shown.clear();
         std::mem::swap(&mut state.font, &mut font);
         std::mem::swap(&mut state.icons, &mut icons);
@@ -366,9 +371,15 @@ pub fn on_details() {
                     state.names.insert(path, name.as_deref().map(Title::new));
                 }
                 Detail::Icon(path, size, Some(icon)) if size == state.layout.icon_size as u32 => {
+                    let place = if path.is_some() { -1 } else { 0 };
                     // SAFETY: bộ ảnh và icon còn sống; bộ ảnh giữ bản sao riêng.
-                    let index = unsafe { ImageList_ReplaceIcon(state.icons, -1, icon.handle()) };
-                    state.icon_of.insert(path, index.max(0));
+                    let index = unsafe { ImageList_ReplaceIcon(state.icons, place, icon.handle()) };
+                    match path {
+                        Some(path) => {
+                            state.icon_of.insert(path, index.max(0));
+                        }
+                        None => state.has_generic_icon = index == 0,
+                    }
                 }
                 Detail::Icon(..) => {}
             }
@@ -680,7 +691,7 @@ impl State {
             None => 0,
             Some(path) => *self.icon_of.entry(path.clone()).or_insert_with(|| {
                 let size = self.layout.icon_size as u32;
-                self.details.ask(Request::Icon(path.clone(), size));
+                self.details.ask(Request::Icon(Some(path.clone()), size));
                 0
             }),
         };
@@ -690,7 +701,7 @@ impl State {
             levels: Some(levels),
             arrow,
             is_member,
-            icon: Some(icon),
+            icon: (icon > 0 || self.has_generic_icon).then_some(icon),
         })
     }
 }

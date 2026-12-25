@@ -5,6 +5,8 @@ mod draw;
 mod processes;
 
 use std::ffi::OsString;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -20,6 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONT
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
 
+use crate::read::worker::Worker;
 use crate::win::startup;
 
 const CLASS_NAME: PCWSTR = w!("QCTaskManagerMain");
@@ -82,6 +85,19 @@ pub fn run(timing: Option<OsString>) -> Result<()> {
             let _ = SetForegroundWindow(window);
             return Ok(());
         }
+        // Luồng đọc chạy trong lúc dựng cửa sổ, để danh sách thường đã có ngay từ lần vẽ đầu.
+        let target = Arc::new(AtomicIsize::new(0));
+        let notify = |message| {
+            let target = target.clone();
+            move || {
+                let window = HWND(target.load(Ordering::Acquire) as *mut _);
+                if !window.is_invalid() {
+                    // Cửa sổ đã đóng thì lệnh gửi chỉ báo lỗi.
+                    let _ = PostMessageW(Some(window), message, WPARAM(0), LPARAM(0));
+                }
+            }
+        };
+        let worker = Worker::start(SPEEDS[DEFAULT_SPEED].1, notify(WM_TICK))?;
         let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES,
@@ -120,21 +136,8 @@ pub fn run(timing: Option<OsString>) -> Result<()> {
         let controls = create_controls(window, instance)?;
         startup::mark("Tạo tab, danh sách, ô tìm");
         let dpi = GetDpiForWindow(window) as i32;
-        let target = window.0 as isize;
-        let notify = move |message| {
-            move || {
-                let window = HWND(target as *mut _);
-                // Cửa sổ đã đóng thì lệnh gửi chỉ báo lỗi.
-                let _ = PostMessageW(Some(window), message, WPARAM(0), LPARAM(0));
-            }
-        };
-        processes::start(
-            controls,
-            dpi,
-            SPEEDS[DEFAULT_SPEED].1,
-            notify(WM_TICK),
-            notify(WM_DETAILS),
-        )?;
+        processes::start(controls, dpi, worker, notify(WM_DETAILS))?;
+        target.store(window.0 as isize, Ordering::Release);
         let _ = SetWindowPos(
             window,
             None,
@@ -145,11 +148,16 @@ pub fn run(timing: Option<OsString>) -> Result<()> {
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
         layout(controls);
-        startup::mark("Phông, icon, luồng đọc, sắp chỗ");
+        startup::mark("Phông, sắp chỗ");
+        // Luồng nào xong trước khi có cửa sổ thì không báo được, nên tự lấy ở đây.
+        processes::on_tick();
+        processes::on_details();
+        startup::mark("Lấy danh sách đã đọc");
         let _ = ShowWindow(window, SW_SHOWNORMAL);
         startup::mark("Hiện cửa sổ");
         let _ = UpdateWindow(window);
         startup::mark("Vẽ lần đầu");
+        finish_timing(window);
         let _ = SetFocus(Some(controls.list));
         message_loop(controls)?;
     }
@@ -157,6 +165,18 @@ pub fn run(timing: Option<OsString>) -> Result<()> {
         std::fs::write(path, report).map_err(|_| Error::from_thread())?;
     }
     Ok(())
+}
+
+/// Đang đo lúc mở mà danh sách đã có dữ liệu thì vẽ nốt, ghi lại rồi đóng.
+fn finish_timing(window: HWND) {
+    if startup::is_on() && processes::has_rows() {
+        // SAFETY: cửa sổ còn sống.
+        unsafe {
+            let _ = UpdateWindow(window);
+            startup::mark("Danh sách có dữ liệu và vẽ xong");
+            let _ = DestroyWindow(window);
+        }
+    }
 }
 
 pub fn show_error(text: &str) {
@@ -411,11 +431,7 @@ extern "system" fn window_proc(
         match message {
             WM_TICK => {
                 processes::on_tick();
-                if startup::is_on() {
-                    let _ = UpdateWindow(window);
-                    startup::mark("Danh sách có dữ liệu và vẽ xong");
-                    let _ = DestroyWindow(window);
-                }
+                finish_timing(window);
                 LRESULT(0)
             }
             WM_DETAILS => {

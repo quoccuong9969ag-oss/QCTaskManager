@@ -1,5 +1,7 @@
 //! Bọc các lời gọi Windows dùng chung.
 
+#[cfg(target_env = "msvc")]
+mod delay_load;
 pub mod event;
 pub mod file_info;
 pub mod handle;
