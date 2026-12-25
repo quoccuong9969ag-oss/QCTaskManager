@@ -45,10 +45,16 @@ jobs:
         with:
           name: giao-dien
           path: shots
+      - name: Xuất số liệu
+        run: |
+          $app = Start-Process "target/$env:TARGET/release/qctaskmanager.exe" -ArgumentList "--xuat", "so-lieu.txt" -Wait -PassThru
+          Get-Content so-lieu.txt -TotalCount 90
+          if ($app.ExitCode -ne 0) { throw "Mã thoát $($app.ExitCode)" }
+          if (Select-String "LỆCH|Không đọc được số ổ đĩa" so-lieu.txt) { throw "Số liệu không khớp" }
       - name: Gói bản chạy và bộ đo
         run: |
           New-Item dist/goi -ItemType Directory | Out-Null
-          Copy-Item "target/$env:TARGET/release/qctaskmanager.exe", scripts/so-voi-taskmgr.ps1, scripts/1-do.bat, scripts/2-do-lan-dau.bat, LICENSE, GIAY-PHEP-BEN-THU-BA.txt dist/goi
+          Copy-Item "target/$env:TARGET/release/qctaskmanager.exe", scripts/so-voi-taskmgr.ps1, scripts/1-do.bat, scripts/2-do-lan-dau.bat, scripts/3-xuat-so-lieu.bat, LICENSE, GIAY-PHEP-BEN-THU-BA.txt dist/goi
           Compress-Archive dist/goi/* dist/QCTaskManager.zip
           Remove-Item dist/goi -Recurse
           $hash = (Get-FileHash dist/QCTaskManager.zip -Algorithm SHA256).Hash.ToLower()

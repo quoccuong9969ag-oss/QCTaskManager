@@ -1,6 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod export;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod model;
+#[cfg(windows)]
+mod read;
+#[cfg(windows)]
 mod ui;
 #[cfg(windows)]
 mod win;
@@ -9,6 +16,20 @@ use std::process::ExitCode;
 
 #[cfg(windows)]
 fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "--xuat") {
+        let result = match args.next() {
+            Some(path) => export::run(path.as_ref()),
+            None => Err("Thiếu đường dẫn file sau --xuat".to_owned()),
+        };
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                ui::show_error(&format!("Không ghi được số liệu.\n\n{error}"));
+                ExitCode::FAILURE
+            }
+        };
+    }
     if !win::version::is_supported() {
         ui::show_error(
             "QCTaskManager cần Windows 10 bản 2004 (build 19041) trở lên.\n\
