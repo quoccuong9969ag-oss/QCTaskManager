@@ -133,6 +133,15 @@ pub fn run(timing: Option<OsString>) -> Result<()> {
             None,
         )?;
         startup::mark("Tạo cửa sổ");
+        let variant = std::env::var("QCTM_THU").unwrap_or_default();
+        if variant == "1" {
+            let _ = ShowWindow(window, SW_SHOWNORMAL);
+            startup::mark("THỬ 1: hiện khung trước");
+        }
+        if variant == "2" {
+            let _ = ShowWindow(window, SW_SHOWNA);
+            startup::mark("THỬ 2: hiện khung trước, chưa kích hoạt");
+        }
         let controls = create_controls(window, instance)?;
         startup::mark("Tạo tab, danh sách, ô tìm");
         let dpi = GetDpiForWindow(window) as i32;
@@ -428,6 +437,13 @@ extern "system" fn window_proc(
     // SAFETY: Windows gọi hàm này với `window` hợp lệ. Với từng thông điệp bên dưới,
     // `lparam` trỏ tới đúng cấu trúc nêu trong tài liệu và còn sống trong lúc xử lý.
     unsafe {
+        // THỬ TẠM
+        if startup::is_on() {
+            startup::mark(format!(
+                "    msg {message:#x} thấy={}",
+                IsWindowVisible(window).as_bool()
+            ));
+        }
         match message {
             WM_TICK => {
                 processes::on_tick();
