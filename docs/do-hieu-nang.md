@@ -6,8 +6,8 @@ Cách đo ở mục B3 của [PLAN.md](../PLAN.md), script `scripts/so-voi-taskm
 
 QCTaskManager 0.1.0 mới là cửa sổ trống, chưa đọc số liệu gì. Bảng này chỉ cho biết con số phải vượt qua, **không** chứng minh app nhẹ hơn Task Manager.
 
-Hai điểm yếu của lần đo này, đã sửa trong script:
-- Task Manager trên máy này mở thẳng vào tab Hiệu năng nên chưa có thời gian "danh sách có dữ liệu". Số CPU và RAM từng tab không bị ảnh hưởng, vì script tự chuyển tab và kiểm tra lại trước khi đo.
+Hai điểm yếu của lần đo CPU và RAM, đã sửa trong script:
+- Task Manager trên máy này mở thẳng vào tab Hiệu năng nên bảng này thiếu thời gian "danh sách có dữ liệu"; bảng tốc độ mở bên dưới đo lại sau khi đổi tab mặc định sang Tiến trình. Số CPU và RAM từng tab không bị ảnh hưởng, vì script tự chuyển tab và kiểm tra lại trước khi đo.
 - Đo CPU ngay sau khi dùng UI Automation với cùng cửa sổ, nên số của Task Manager có thể cao hơn thật. Giai đoạn 2 phải đo lại cả hai app bằng script mới.
 
 Kết quả đo 25/12/2026 18:29
@@ -29,4 +29,18 @@ Máy đã bật 98 phút. Số lượt: 5, mỗi lần đo CPU 60 giây. Số đ
 | RAM riêng, tab Chi tiết (MB) | 17.98 (19.36; 17.27; 19.38; 16.58; 17.98) | Chưa có |
 | CPU, khi thu nhỏ (% toàn máy) | 0.281 (0.286; 0.281; 0.281; 0.274; 0.276) | 0 (0; 0; 0; 0; 0) |
 | CPU theo GetProcessTimes, khi thu nhỏ (%) | 0 (0; 0; 0; 0; 0) | 0 (0; 0; 0; 0; 0) |
+| File exe (MB) | 1.29 | 0.22 |
+
+### Tốc độ mở, sau khi khởi động lại máy
+
+Kết quả đo 25/12/2026 18:44 (chỉ tốc độ mở)
+Windows build 19044, 2 nhân, 4 luồng, RAM 7.9 GB, 129 tiến trình
+Máy đã bật 1 phút. Số lượt: 5, mỗi lần đo CPU 60 giây. Số đầu là số giữa, trong ngoặc là từng lượt.
+
+| Chỉ số | Task Manager | QCTaskManager 0.1.0 |
+|---|---|---|
+| Lần đầu sau khi bật máy: hiện cửa sổ (ms) | 125 (125) | 85 (85) |
+| Lần đầu sau khi bật máy: danh sách có dữ liệu (ms) | 630 (630) | Chưa có |
+| Mở lại: hiện cửa sổ (ms) | 55 (52; 66; 49; 55; 63) | 32 (30; 28; 32; 36; 39) |
+| Mở lại: danh sách có dữ liệu (ms) | 468 (464; 493; 458; 468; 486) | Chưa có |
 | File exe (MB) | 1.29 | 0.22 |
