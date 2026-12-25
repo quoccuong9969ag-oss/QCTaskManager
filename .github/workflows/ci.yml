@@ -50,7 +50,7 @@ jobs:
           $app = Start-Process "target/$env:TARGET/release/qctaskmanager.exe" -ArgumentList "--xuat", "so-lieu.txt" -Wait -PassThru
           Get-Content so-lieu.txt -TotalCount 90
           if ($app.ExitCode -ne 0) { throw "Mã thoát $($app.ExitCode)" }
-          if (Select-String "LỆCH|Không đọc được số ổ đĩa" so-lieu.txt) { throw "Số liệu không khớp" }
+          if (Select-String -CaseSensitive "LỆCH|, [1-9]\d* lệch|Không đọc được số ổ đĩa" so-lieu.txt) { throw "Số liệu không khớp" }
       - name: Gói bản chạy và bộ đo
         run: |
           New-Item dist/goi -ItemType Directory | Out-Null
