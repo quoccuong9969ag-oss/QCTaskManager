@@ -31,7 +31,10 @@ $taskmgr = "$env:SystemRoot\System32\taskmgr.exe"
 if ((Get-Item $taskmgr).VersionInfo.CompanyName -ne "Microsoft Corporation") { throw "taskmgr.exe không phải bản của Microsoft" }
 if (Get-Process taskmgr, qctaskmanager -ErrorAction SilentlyContinue) { throw "Hãy đóng Task Manager và QCTaskManager rồi chạy lại" }
 
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, UIAutomationClientsideProviders
+# PowerShell không tự nạp phần đọc danh sách chuẩn của Windows (SysListView32), loại QCTaskManager dùng.
+$providers = [AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq "UIAutomationClientsideProviders" } | Select-Object -First 1
+[Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($providers.GetName())
 Add-Type @"
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
 public static class Win {
