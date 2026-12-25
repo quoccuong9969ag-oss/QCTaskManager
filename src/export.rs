@@ -404,6 +404,22 @@ mod tests {
 
     #[test]
     fn doi_chieu_voi_ham_co_tai_lieu() {
+        // Các bài thử khác chạy song song trong cùng tiến trình làm RAM đổi giữa hai lần đọc,
+        // nên bài này tự chạy lại một mình trong tiến trình con.
+        const ALONE: &str = "QCTM_THU_RIENG";
+        if std::env::var_os(ALONE).is_none() {
+            let name = "export::tests::doi_chieu_voi_ham_co_tai_lieu";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            println!("{text}");
+            assert!(output.status.success());
+            assert!(text.contains("1 passed"), "Bài thử con không chạy");
+            return;
+        }
         // Đọc ghi thật để hai cột đọc và ghi khác 0.
         let file = std::env::temp_dir().join(format!("qctm-{}.tmp", std::process::id()));
         std::fs::write(&file, vec![1u8; 3 << 20]).unwrap();
