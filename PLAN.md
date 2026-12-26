@@ -82,7 +82,7 @@ Mục tiêu là đích phấn đấu, chưa có số đo nào chứng minh. Cộ
 - Cùng máy đích, cùng cỡ cửa sổ, cùng tab, cùng tốc độ làm mới 1 giây (mức Normal của Task Manager), cùng lúc có số tiến trình như nhau.
 - Đo xen kẽ hai app, mỗi app 5 lần, lấy số giữa. Lần đầu sau khi bật máy đo riêng.
 - CPU lấy hiệu `QueryProcessCycleTime` trong 60 giây, ghi kèm số của `GetProcessTimes` để đối chiếu. Thử trên máy ảo ngày 25/12/2026: `GetProcessTimes` cho Task Manager 0% ở mọi tab trong 5 giây, vì nó đếm theo nấc 15,6 ms. RAM lấy `Working Set - Private`. Không lấy số do chính app hiển thị.
-- Lúc mở: dùng cùng một cách phát hiện "danh sách đã có dữ liệu" cho cả hai app. Không tính cửa sổ trống là đã mở xong.
+- Lúc mở: cả hai app đều tính tới khi danh sách có từ 5 dòng. Task Manager đếm bằng UI Automation, QCTaskManager đếm bằng `LVM_GETITEMCOUNT` rồi đợi vẽ xong, vì PowerShell không đọc được `SysListView32` qua UI Automation. Ghi kèm mốc sớm nhất có thể, để biết cách dò có làm Task Manager trông chậm hơn thật không. Không tính cửa sổ trống là đã mở xong.
 - Task Manager chạy quyền cao nên script cũng phải chạy quyền quản trị. Phải đo Task Manager khi chưa bật thay thế.
 - Máy ảo GitHub chỉ dùng để phát hiện bản mới nặng hơn bản cũ, không dùng để kết luận thắng Task Manager.
 - Ghi mọi số vào `docs/do-hieu-nang.md`, kể cả lần thua.

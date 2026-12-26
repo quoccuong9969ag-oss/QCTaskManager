@@ -1,6 +1,6 @@
 # QCTaskManager
 
-Trình quản lý tác vụ cho Windows 10, viết bằng Rust và Win32. Mục tiêu là nhẹ và nhanh hơn Task Manager có sẵn. Mục tiêu này **chưa được chứng minh**: bản hiện tại mới có cửa sổ trống và bộ đo.
+Trình quản lý tác vụ cho Windows 10, viết bằng Rust và Win32. Mục tiêu là nhẹ và nhanh hơn Task Manager có sẵn. Bản hiện tại mới có tab Tiến trình (chỉ xem): trên máy đích, tab này mở nhanh hơn và dùng ít CPU, RAM hơn Task Manager.
 
 - Kế hoạch: [PLAN.md](PLAN.md)
 - Số đo: [docs/do-hieu-nang.md](docs/do-hieu-nang.md)

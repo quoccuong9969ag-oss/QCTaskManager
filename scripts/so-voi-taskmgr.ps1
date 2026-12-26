@@ -2,6 +2,7 @@
 # Chạy bằng quyền quản trị. Chỉ đọc số liệu; chỉ mở và đóng hai app cần đo.
 #   -Nhanh    đo ngắn, chỉ để thử script trên máy ảo GitHub. Không dùng để kết luận.
 #   -LanDau   chỉ đo tốc độ mở: một lần đầu ngay sau khi khởi động lại máy, rồi 5 lần mở lại.
+#   -ChiMo    chỉ đo tốc độ mở lại, nhiều lượt, và thời gian từng khâu lúc mở của QCTaskManager.
 param(
     [string]$Exe = "",
     [string]$Out = "",
@@ -9,10 +10,12 @@ param(
     [int]$CpuSeconds = 60,
     [int]$SettleSeconds = 10,
     [switch]$Nhanh,
-    [switch]$LanDau
+    [switch]$LanDau,
+    [switch]$ChiMo
 )
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+if ($ChiMo -and $Runs -eq 5) { $Runs = 15 }
 if ($Nhanh) { $Runs = 1; $CpuSeconds = 5; $SettleSeconds = 3 }
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $Exe) {
@@ -21,7 +24,7 @@ if (-not $Exe) {
 }
 if (-not $Exe) { throw "Không thấy qctaskmanager.exe cạnh file đo" }
 $Exe = (Resolve-Path $Exe).Path
-if (-not $Out) { $Out = "$here\ket-qua-do$(if ($LanDau) { '-lan-dau' }).txt" }
+if (-not $Out) { $Out = "$here\ket-qua-do$(if ($LanDau) { '-lan-dau' } elseif ($ChiMo) { '-toc-do-mo' }).txt" }
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) { throw "Phải chạy bằng quyền quản trị" }
@@ -37,6 +40,7 @@ using System; using System.Collections.Generic; using System.Runtime.InteropServ
 public static class Win {
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w, int command);
+    [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr w, IntPtr area, IntPtr region, uint flags);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr w);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr a, IntPtr b);
@@ -45,6 +49,17 @@ public static class Win {
         ulong cycles;
         if (!QueryProcessCycleTime(process, out cycles)) throw new System.ComponentModel.Win32Exception();
         return cycles;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string name, string title);
+    // Dò liên tục, không ngủ giữa hai lần: ngủ thì sai số tới 15 ms, gần bằng khoảng cách giữa hai app.
+    public static IntPtr WaitVisible(string name, int milliseconds) {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (watch.ElapsedMilliseconds < milliseconds) {
+            var found = FindWindow(name, null);
+            if (found != IntPtr.Zero && IsWindowVisible(found)) return found;
+            System.Threading.Thread.Yield();
+        }
+        return IntPtr.Zero;
     }
     delegate bool Visit(IntPtr w, IntPtr data);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Visit visit, IntPtr data);
@@ -91,21 +106,35 @@ function Open-App($Path) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $app = Start-Process $Path -PassThru
     $null = $app.Handle # Giữ handle để vẫn đọc được số sau này.
-    while ($true) {
-        $app.Refresh()
+    $class = if ($Path -eq $Exe) { "QCTaskManagerMain" } else { "TaskManagerWindow" }
+    $window = [Win]::WaitVisible($class, 30000)
+    $shown = $watch.Elapsed.TotalMilliseconds
+    if ($window -eq [IntPtr]::Zero) {
         if ($app.HasExited) { throw "App tự thoát, mã $($app.ExitCode)" }
-        if ($app.MainWindowHandle -ne 0 -and [Win]::IsWindowVisible($app.MainWindowHandle)) { break }
-        if ($watch.Elapsed.TotalSeconds -gt 30) { $app.Kill(); throw "Quá 30 giây chưa hiện cửa sổ" }
-        Start-Sleep -Milliseconds 5
+        $app.Kill(); throw "Quá 30 giây chưa hiện cửa sổ"
     }
-    [pscustomobject]@{ Process = $app; Window = $app.MainWindowHandle; Watch = $watch; WindowMs = [math]::Round($watch.Elapsed.TotalMilliseconds) }
+    [pscustomobject]@{ Process = $app; Window = $window; Watch = $watch; WindowMs = [math]::Round($shown) }
 }
 
-# Cùng một cách cho mọi app: danh sách có từ 5 dòng trở lên thì coi là đã có dữ liệu.
+# Danh sách có từ 5 dòng trở lên thì coi là đã có dữ liệu. Danh sách của Task Manager chỉ đọc được bằng
+# UI Automation; danh sách của QCTaskManager là SysListView32, loại PowerShell chỉ đếm được bằng lệnh của
+# Windows, và phải đợi nó vẽ xong mới tính. Mỗi lần dò UI Automation tốn thời gian nên ghi kèm mốc
+# sớm nhất có thể: lúc bắt đầu lần dò cuối cùng chưa thấy danh sách.
 function Wait-Rows($Opened, $Seconds) {
+    $earliest = $Opened.WindowMs
     while ($Opened.Watch.Elapsed.TotalSeconds -lt $Seconds) {
-        # Lấy lại phần tử gốc mỗi vòng: lần đầu có thể rơi vào lúc cửa sổ chưa dựng xong.
-        if ($AE::FromHandle($Opened.Window).FindAll($below, $isRow).Count -ge 5) { return [math]::Round($Opened.Watch.Elapsed.TotalMilliseconds) }
+        $start = [math]::Round($Opened.Watch.Elapsed.TotalMilliseconds)
+        # Task Manager cũng có SysListView32 ở các tab khác, nên chỉ tìm loại này trong app của mình.
+        $list = if ($Opened.Process.ProcessName -eq "qctaskmanager") { [Win]::Children($Opened.Window) | Where-Object { [Win]::ClassOf($_) -eq "SysListView32" } | Select-Object -First 1 }
+        if ($list) {
+            $isReady = [int][Win]::SendMessage($list, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero) -ge 5 # LVM_GETITEMCOUNT
+            if ($isReady) { $null = [Win]::RedrawWindow($list, [IntPtr]::Zero, [IntPtr]::Zero, 0x101) } # RDW_INVALIDATE | RDW_UPDATENOW
+        } else {
+            # Lấy lại phần tử gốc mỗi vòng: lần đầu có thể rơi vào lúc cửa sổ chưa dựng xong.
+            $isReady = $AE::FromHandle($Opened.Window).FindAll($below, $isRow).Count -ge 5
+        }
+        if ($isReady) { return [pscustomobject]@{ Ms = [math]::Round($Opened.Watch.Elapsed.TotalMilliseconds); Earliest = $earliest } }
+        $earliest = $start
         Start-Sleep -Milliseconds 10
     }
     $null
@@ -170,11 +199,10 @@ function Select-Tab($Window, $Index) {
     if ($now -ne $Index) { throw "Không chuyển được sang tab thứ $($Index + 1)" }
 }
 
-function Test-Open($Name, $Path, $HasList, $Label) {
+function Test-Open($Name, $Path, $Label) {
     $opened = Open-App $Path
     try {
         Add-Sample $Name "${Label}: hiện cửa sổ (ms)" $opened.WindowMs
-        if (-not $HasList) { return }
         $rows = Wait-Rows $opened 15
         if ($null -eq $rows) {
             # Người dùng có thể đã đặt Task Manager mở ở tab khác, khi đó không có danh sách nào để chờ.
@@ -184,7 +212,15 @@ function Test-Open($Name, $Path, $HasList, $Label) {
             }
             if (-not $notes.Count) { Show-Elements $opened.Window }
         }
-        Add-Sample $Name "${Label}: danh sách có dữ liệu (ms)" $rows
+        Add-Sample $Name "${Label}: danh sách có dữ liệu (ms)" $rows.Ms
+        Add-Sample $Name "${Label}: danh sách có dữ liệu, sớm nhất có thể (ms)" $rows.Earliest
+        # Dò lại khi app đã rảnh: nếu nhanh thì phần chờ ở trên là do app bận, không phải do cách dò chậm.
+        if ($rows -and $Name -eq "Task Manager") {
+            Start-Sleep -Seconds 2
+            $probe = [Diagnostics.Stopwatch]::StartNew()
+            $null = $AE::FromHandle($opened.Window).FindAll($below, $isRow).Count
+            Add-Sample $Name "${Label}: riêng một lần dò khi đã mở xong (ms)" ([math]::Round($probe.Elapsed.TotalMilliseconds))
+        }
     } finally { Close-App $opened.Process }
 }
 
@@ -194,7 +230,7 @@ function Test-Load($Name, $Path, $Tabs) {
     try {
         Start-Sleep -Seconds 2
         $null = [Win]::SetWindowPos($opened.Window, [IntPtr]::Zero, 40, 40, 1000, 640, 0x14)
-        # App chưa có tab nào thì đo cửa sổ của nó ở dòng của tab Tiến trình.
+        # QCTaskManager mới có một tab nên không phải chuyển.
         $list = $Tabs
         if (-not $Tabs) { $list = , @("Tiến trình", 0) }
         foreach ($tab in $list) {
@@ -220,21 +256,21 @@ $upMinutes = ((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTim
 if ($LanDau) {
     if ($upMinutes -gt 15 -and -not $Nhanh) { throw "Máy đã bật $([math]::Round($upMinutes)) phút. Hãy chọn Start > Power > Restart (không phải Shut down), rồi chạy lại file này ngay" }
     Write-Host "Đang đo tốc độ mở, dưới 3 phút. Đừng dùng máy trong lúc này."
-    Test-Open $own $Exe $false "Lần đầu sau khi bật máy"
-    Test-Open "Task Manager" $taskmgr $true "Lần đầu sau khi bật máy"
+    Test-Open $own $Exe "Lần đầu sau khi bật máy"
+    Test-Open "Task Manager" $taskmgr "Lần đầu sau khi bật máy"
 } else {
     # Mở một lần không tính, để cả hai app đều ở tình trạng "mở lại" và Task Manager về tab Tiến trình.
     $warm = Open-App $taskmgr
     try { Start-Sleep -Seconds 3; Expand-Taskmgr $warm.Window; Select-Tab $warm.Window 0; Start-Sleep -Seconds 1 } finally { Close-App $warm.Process }
     $warm = Open-App $Exe; Close-App $warm.Process
-    $minutes = [math]::Ceiling($Runs * 6 * ($CpuSeconds + $SettleSeconds) / 60)
+    $minutes = if ($ChiMo) { 2 } else { [math]::Ceiling($Runs * 6 * ($CpuSeconds + $SettleSeconds) / 60) }
     Write-Host "Đang đo, khoảng $minutes phút. Đừng dùng máy trong lúc này."
 }
 foreach ($run in 1..$Runs) {
     Write-Host "Lượt $run/$Runs"
-    Test-Open "Task Manager" $taskmgr $true "Mở lại"
-    Test-Open $own $Exe $false "Mở lại"
-    if ($LanDau) { continue }
+    Test-Open "Task Manager" $taskmgr "Mở lại"
+    Test-Open $own $Exe "Mở lại"
+    if ($LanDau -or $ChiMo) { continue }
     Test-Load "Task Manager" $taskmgr $tabs
     Test-Load $own $Exe $null
 }
@@ -256,14 +292,36 @@ $os = Get-CimInstance Win32_OperatingSystem
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 # Không ghi tên máy, tên người dùng hay đường dẫn, vì kết quả được đưa lên repo công khai.
 $report = @(
-    "Kết quả đo $(Get-Date -Format 'dd/MM/yyyy HH:mm')$(if ($Nhanh) { ' (đo nhanh, không dùng để kết luận)' })$(if ($LanDau) { ' (chỉ tốc độ mở)' })",
+    "Kết quả đo $(Get-Date -Format 'dd/MM/yyyy HH:mm')$(if ($Nhanh) { ' (đo nhanh, không dùng để kết luận)' })$(if ($LanDau -or $ChiMo) { ' (chỉ tốc độ mở)' })",
     "Windows build $($os.BuildNumber), $($cpu.NumberOfCores) nhân, $([Environment]::ProcessorCount) luồng, RAM $([math]::Round($os.TotalVisibleMemorySize / 1MB, 1)) GB, $((Get-Process).Count) tiến trình",
     "Máy đã bật $([math]::Round(((Get-Date) - $os.LastBootUpTime).TotalMinutes)) phút. Số lượt: $Runs, mỗi lần đo CPU $CpuSeconds giây. Số đầu là số giữa, trong ngoặc là từng lượt.",
     "",
     "| Chỉ số | Task Manager | $own |", "|---|---|---|"
 )
-foreach ($what in $samples.What | Select-Object -Unique) { $report += "| $what | $(Show-Value 'Task Manager' $what) | $(Show-Value $own $what) |" }
+$wins = 0; $losses = New-Object Collections.ArrayList; $missing = New-Object Collections.ArrayList
+foreach ($what in $samples.What | Select-Object -Unique) {
+    $report += "| $what | $(Show-Value 'Task Manager' $what) | $(Show-Value $own $what) |"
+    # Các dòng chỉ để đối chiếu.
+    if ($what -like "*GetProcessTimes*" -or $what -like "*sớm nhất*" -or $what -like "*lần dò*") { continue }
+    # Thiếu dù chỉ một lượt thì không so.
+    if (@($samples | Where-Object { $_.What -eq $what -and $null -eq $_.Value }).Count) { $null = $missing.Add($what); continue }
+    $theirs, $ours = foreach ($name in "Task Manager", $own) {
+        Median @($samples | Where-Object { $_.App -eq $name -and $_.What -eq $what -and $null -ne $_.Value } | ForEach-Object { $_.Value })
+    }
+    if ($null -eq $theirs -or $null -eq $ours) { continue }
+    # Mục B3: khi thu nhỏ thì "không nhiều hơn" là đạt, các chỉ số khác phải ít hơn hẳn.
+    if ($ours -lt $theirs -or ($ours -eq $theirs -and $what -like "*thu nhỏ*")) { $wins++ } else { $null = $losses.Add($what) }
+}
 $report += "| File exe (MB) | $([math]::Round((Get-Item $taskmgr).Length / 1MB, 2)) | $([math]::Round((Get-Item $Exe).Length / 1MB, 2)) |"
+$report += ""
+$report += "QCTaskManager thắng $wins chỉ số, thua $($losses.Count)$(if ($losses.Count) { ': ' + ($losses -join '; ') }).$(if ($missing.Count) { ' Không so được: ' + ($missing -join '; ') + '.' })"
+if ($ChiMo) {
+    # Lấy lần chạy thứ ba, khi Windows đã nhớ sẵn file của app.
+    $timing = "$env:TEMP\qctm-khau.txt"
+    foreach ($index in 1..3) { Start-Process $Exe -ArgumentList "--do-mo", "`"$timing`"" -Wait }
+    $report += ""; $report += "Từng khâu lúc mở QCTaskManager:"; $report += Get-Content $timing -Encoding UTF8
+    Remove-Item $timing
+}
 if ($notes.Count) { $report += ""; $report += $notes }
 $report | Out-File $Out -Encoding utf8
 $report | Write-Host

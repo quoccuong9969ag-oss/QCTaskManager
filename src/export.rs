@@ -52,21 +52,24 @@ fn report() -> Result<String, String> {
     for service in services.iter().flatten().filter(|s| s.pid != 0) {
         by_pid.entry(service.pid).or_default().push(service);
     }
-    let mut finder = Finder::new();
+    let finder = Finder::new();
     let found: Vec<_> = after
         .processes
         .iter()
         .map(|process| {
-            let names: Vec<&str> = by_pid
-                .get(&process.key.pid)
-                .map(|list| list.iter().map(|s| s.name.as_str()).collect())
-                .unwrap_or_default();
-            finder.find(process.key, &names)
+            let first = by_pid.get(&process.key.pid).and_then(|list| list.first());
+            finder.find(process.key.pid, first.map(|s| s.name.as_str()))
         })
         .collect();
-    let paths: Vec<Option<String>> = found
+    let paths: Vec<Option<&str>> = found
         .iter()
-        .map(|f| f.as_ref().map(|(path, _)| path.clone()))
+        .map(|f| f.as_ref().map(|(path, _)| &**path))
+        .collect();
+    let keys: Vec<_> = after
+        .processes
+        .iter()
+        .zip(&paths)
+        .map(|(process, path)| group::key(process, *path))
         .collect();
     let rates = model::rates(&before, &after, INTERVAL, threads);
 
@@ -201,7 +204,7 @@ fn report() -> Result<String, String> {
 
     line("\n== Nhóm app, nhiều CPU nhất trước ==".to_owned());
     line("CPU %\tRAM MB\tĐọc/ghi MB/giây\tSố tiến trình\tTên".to_owned());
-    let mut groups = group::group(&after.processes, &paths, &rates);
+    let mut groups = group::group(&after.processes, &keys, &rates);
     let cpu = |group: &group::Group| group.rates.map_or(-1.0, |r| r.cpu);
     groups.sort_by(|a, b| {
         cpu(b)
@@ -245,8 +248,7 @@ fn report() -> Result<String, String> {
             process.threads,
             process.commit as f64 / MB,
             process.name,
-            path.as_deref()
-                .map_or("Chưa kiểm tra được vị trí file".to_owned(), hide_user)
+            path.map_or("Chưa kiểm tra được vị trí file".to_owned(), hide_user)
         ));
     }
     Ok(out)
@@ -402,6 +404,22 @@ mod tests {
 
     #[test]
     fn doi_chieu_voi_ham_co_tai_lieu() {
+        // Các bài thử khác chạy song song trong cùng tiến trình làm RAM đổi giữa hai lần đọc,
+        // nên bài này tự chạy lại một mình trong tiến trình con.
+        const ALONE: &str = "QCTM_THU_RIENG";
+        if std::env::var_os(ALONE).is_none() {
+            let name = "export::tests::doi_chieu_voi_ham_co_tai_lieu";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            println!("{text}");
+            assert!(output.status.success());
+            assert!(text.contains("1 passed"), "Bài thử con không chạy");
+            return;
+        }
         // Đọc ghi thật để hai cột đọc và ghi khác 0.
         let file = std::env::temp_dir().join(format!("qctm-{}.tmp", std::process::id()));
         std::fs::write(&file, vec![1u8; 3 << 20]).unwrap();

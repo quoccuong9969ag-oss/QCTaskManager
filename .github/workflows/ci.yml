@@ -45,6 +45,14 @@ jobs:
         with:
           name: giao-dien
           path: shots
+      - name: Đo từng khâu lúc mở
+        run: |
+          foreach ($run in 1..5) {
+            Start-Process "target/$env:TARGET/release/qctaskmanager.exe" -ArgumentList "--do-mo", "mo-$run.txt" -Wait
+            "Lượt $run"; Get-Content "mo-$run.txt"
+          }
+      - name: Thử tab Tiến trình
+        run: ./scripts/thu-giao-dien.ps1
       - name: Xuất số liệu
         run: |
           $app = Start-Process "target/$env:TARGET/release/qctaskmanager.exe" -ArgumentList "--xuat", "so-lieu.txt" -Wait -PassThru
@@ -54,7 +62,7 @@ jobs:
       - name: Gói bản chạy và bộ đo
         run: |
           New-Item dist/goi -ItemType Directory | Out-Null
-          Copy-Item "target/$env:TARGET/release/qctaskmanager.exe", scripts/so-voi-taskmgr.ps1, scripts/1-do.bat, scripts/2-do-lan-dau.bat, scripts/3-xuat-so-lieu.bat, LICENSE, GIAY-PHEP-BEN-THU-BA.txt dist/goi
+          Copy-Item "target/$env:TARGET/release/qctaskmanager.exe", scripts/so-voi-taskmgr.ps1, scripts/1-do.bat, scripts/1-do-5-phut.bat, scripts/2-do-lan-dau.bat, scripts/3-xuat-so-lieu.bat, scripts/4-do-toc-do-mo.bat, LICENSE, GIAY-PHEP-BEN-THU-BA.txt dist/goi
           Compress-Archive dist/goi/* dist/QCTaskManager.zip
           Remove-Item dist/goi -Recurse
           $hash = (Get-FileHash dist/QCTaskManager.zip -Algorithm SHA256).Hash.ToLower()
@@ -70,6 +78,7 @@ jobs:
         run: |
           ./scripts/so-voi-taskmgr.ps1 -Nhanh
           ./scripts/so-voi-taskmgr.ps1 -Nhanh -LanDau
+          ./scripts/so-voi-taskmgr.ps1 -ChiMo
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

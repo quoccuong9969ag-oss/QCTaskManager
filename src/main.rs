@@ -17,7 +17,17 @@ use std::process::ExitCode;
 #[cfg(windows)]
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == "--xuat") {
+    let command = args.next();
+    // Mở như thường, ghi thời gian từng khâu ra file rồi tự đóng.
+    let timing = match &command {
+        Some(arg) if arg == "--do-mo" => args.next(),
+        _ => None,
+    };
+    if timing.is_some() {
+        win::startup::enable();
+        win::startup::mark("Windows nạp xong app");
+    }
+    if command.is_some_and(|arg| arg == "--xuat") {
         let result = match args.next() {
             Some(path) => export::run(path.as_ref()),
             None => Err("Thiếu đường dẫn file sau --xuat".to_owned()),
@@ -37,7 +47,7 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    match ui::run() {
+    match ui::run(timing) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             ui::show_error(&format!("Không mở được cửa sổ QCTaskManager.\n\n{error}"));

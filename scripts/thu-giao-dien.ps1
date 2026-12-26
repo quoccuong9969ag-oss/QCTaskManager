@@ -1,0 +1,114 @@
+﻿# Thử tab Tiến trình bằng cách bấm thật vào cửa sổ. Chỉ dùng trên máy ảo GitHub.
+param([string]$Exe = "target\x86_64-pc-windows-msvc\release\qctaskmanager.exe")
+$ErrorActionPreference = "Stop"
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class Ui {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr a, IntPtr b);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr a, string b);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr w, int id);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w, int command);
+    [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr w, IntPtr area, IntPtr region, uint flags);
+    [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr process, uint kind);
+}
+"@
+$failures = New-Object Collections.ArrayList
+function Assert($Name, $Pass, $Detail) {
+    Write-Host "$(if ($Pass) { 'ĐẠT' } else { 'LỖI' })  $Name`: $Detail"
+    if (-not $Pass) { $null = $failures.Add($Name) }
+}
+$none = [IntPtr]::Zero
+$path = (Resolve-Path $Exe).Path
+$helpers = @()
+$app = Start-Process $path -PassThru
+try {
+    $null = $app.Handle
+    Start-Sleep -Seconds 1
+    $app.Refresh()
+    Assert "Mở lên là cửa sổ đang dùng" ([Ui]::GetForegroundWindow() -eq $app.MainWindowHandle) "$($app.MainWindowTitle)"
+    # Thêm 200 tiến trình của chính bài thử để danh sách dài như máy đang nhiều việc.
+    $helpers = @(foreach ($index in 1..200) { Start-Process ping -ArgumentList "-n 600 127.0.0.1" -WindowStyle Hidden -PassThru })
+    Start-Sleep -Seconds 4
+    $app.Refresh()
+    $window = $app.MainWindowHandle
+    $list = [Ui]::GetDlgItem($window, 101)
+    $search = [Ui]::GetDlgItem($window, 102)
+    function Count { [int][Ui]::SendMessage($list, 0x1004, $none, $none) } # LVM_GETITEMCOUNT
+    function Command($Id) { $null = [Ui]::SendMessage($window, 0x111, [IntPtr]$Id, $none) } # WM_COMMAND
+    function Find-Text($Text) { $null = [Ui]::SendMessage($search, 0xC, $none, $Text) } # WM_SETTEXT
+
+    $closed = Count
+    Assert "Có danh sách" ($closed -gt 20) "$closed dòng"
+    Command 204
+    $open = Count
+    Assert "Mở rộng tất cả" ($open -ge $closed + 200) "$closed thành $open dòng"
+
+    function Measure-Slowest($Times, $Action) {
+        $worst = 0
+        foreach ($index in 1..$Times) {
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            & $Action $index
+            $null = [Ui]::RedrawWindow($list, $none, $none, 0x101) # RDW_INVALIDATE | RDW_UPDATENOW
+            $worst = [math]::Max($worst, $watch.Elapsed.TotalMilliseconds)
+        }
+        [math]::Round($worst, 1)
+    }
+    $scroll = Measure-Slowest 100 { param($index) $null = [Ui]::SendMessage($list, 0x1014, $none, [IntPtr]$(if ($index % 20 -lt 10) { 69 } else { -69 })) } # LVM_SCROLL
+    Assert "Cuộn $open dòng, lần chậm nhất dưới 50 ms" ($scroll -lt 50) "$scroll ms"
+    $header = [Ui]::SendMessage($list, 0x101F, $none, $none) # LVM_GETHEADER
+    $width = [int][Ui]::SendMessage($list, 0x101D, $none, $none) # LVM_GETCOLUMNWIDTH
+    $point = [IntPtr]((8 -shl 16) -bor ($width + 30))
+    $sort = Measure-Slowest 20 { $null = [Ui]::SendMessage($header, 0x201, [IntPtr]1, $point); $null = [Ui]::SendMessage($header, 0x202, $none, $point) } # Bấm cột CPU
+    Assert "Sắp xếp, lần chậm nhất dưới 50 ms" ($sort -lt 50) "$sort ms"
+
+    Command 205
+    Find-Text "ping"
+    $found = Count
+    Assert "Tìm 'ping'" ($found -ge 2 -and $found -lt 10) "$found dòng"
+    Find-Text "khong-co-app-nay"
+    Assert "Tìm tên không có" ((Count) -eq 0) "$(Count) dòng"
+    Find-Text ""
+    Assert "Xoá ô tìm" ((Count) -gt 20) "$(Count) dòng"
+
+    $second = Start-Process $path -PassThru
+    Assert "Mở lần hai thì dùng cửa sổ đang có" ($second.WaitForExit(5000) -and $second.ExitCode -eq 0) "mã thoát $($second.ExitCode)"
+
+    # Tốc độ nhanh nhất, vừa chạy vừa thu nhỏ, mở lại, mở rộng và thu gọn.
+    Command 210
+    function Read-Use {
+        $app.Refresh()
+        $memory = Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($app.Id)"
+        [pscustomobject]@{ Handles = $app.HandleCount; Threads = $app.Threads.Count; Gdi = [Ui]::GetGuiResources($app.Handle, 0); User = [Ui]::GetGuiResources($app.Handle, 1); Ram = [math]::Round($memory.WorkingSetPrivate / 1MB, 2) }
+    }
+    function Use-App($Times) {
+        foreach ($index in 1..$Times) {
+            $null = [Ui]::ShowWindow($window, 6); Start-Sleep -Milliseconds 150
+            $null = [Ui]::ShowWindow($window, 9); Command 204; Start-Sleep -Milliseconds 300
+            Command 205; Command 203; Start-Sleep -Milliseconds 150
+        }
+    }
+    Use-App 20
+    $before = Read-Use
+    Use-App 60
+    $after = Read-Use
+    Write-Host "Trước: $before"; Write-Host "Sau:   $after"
+    Assert "Handle không tăng dần" ($after.Handles -le $before.Handles + 10) "$($before.Handles) thành $($after.Handles)"
+    Assert "Luồng không tăng dần" ($after.Threads -le $before.Threads + 2) "$($before.Threads) thành $($after.Threads)"
+    Assert "GDI và USER không tăng dần" ($after.Gdi -le $before.Gdi + 3 -and $after.User -le $before.User + 3) "GDI $($before.Gdi) thành $($after.Gdi), USER $($before.User) thành $($after.User)"
+    Assert "RAM không tăng dần" ($after.Ram -le $before.Ram + 1) "$($before.Ram) thành $($after.Ram) MB"
+
+    # Tiến trình thoát thì phải mất khỏi danh sách.
+    Command 204; $many = Count
+    $helpers | ForEach-Object { $_.Kill() }; $helpers = @()
+    Start-Sleep -Seconds 2
+    Assert "App đã đóng mất khỏi danh sách" ((Count) -le $many - 190) "$many thành $(Count) dòng"
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $null = $app.CloseMainWindow()
+    Assert "Bấm X thì thoát hẳn" ($app.WaitForExit(5000) -and $app.ExitCode -eq 0) "$($watch.ElapsedMilliseconds) ms"
+} finally {
+    $helpers | Where-Object { -not $_.HasExited } | ForEach-Object { $_.Kill() }
+    if (-not $app.HasExited) { $app.Kill() }
+}
+if ($failures.Count) { throw "$($failures.Count) mục lỗi: $($failures -join '; ')" }

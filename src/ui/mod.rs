@@ -1,11 +1,29 @@
-//! Cửa sổ chính. Giai đoạn 0 chỉ có cửa sổ trống.
+//! Cửa sổ chính: thực đơn, thanh tab, ô tìm và dòng trạng thái.
+
+mod details;
+mod draw;
+mod processes;
+
+use std::ffi::OsString;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH, UpdateWindow};
+use windows::Win32::Graphics::Gdi::{
+    COLOR_BTNFACE, CreateFontIndirectW, HBRUSH, HFONT, UpdateWindow,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Controls::{
+    EM_SETCUEBANNER, ICC_LISTVIEW_CLASSES, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX,
+    InitCommonControlsEx, NMHDR, TCIF_TEXT, TCITEMW, TCM_INSERTITEMW, WC_LISTVIEWW, WC_TABCONTROLW,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, SystemParametersInfoForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_F5};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Error, HSTRING, PCWSTR, Result, w};
+use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
+
+use crate::read::worker::Worker;
+use crate::win::startup;
 
 const CLASS_NAME: PCWSTR = w!("QCTaskManagerMain");
 const TITLE: PCWSTR = w!("QCTaskManager");
@@ -13,15 +31,73 @@ const TITLE: PCWSTR = w!("QCTaskManager");
 /// Kích thước ở 96 DPI.
 const WIDTH: i32 = 800;
 const HEIGHT: i32 = 600;
-const MIN_WIDTH: i32 = 480;
+const MIN_WIDTH: i32 = 520;
 const MIN_HEIGHT: i32 = 320;
+const MARGIN: i32 = 8;
+const TAB_HEIGHT: i32 = 26;
+const LINE_HEIGHT: i32 = 24;
+const SEARCH_WIDTH: i32 = 200;
 const BASE_DPI: i32 = 96;
 
-/// Mở cửa sổ chính và chạy tới khi người dùng đóng.
-pub fn run() -> Result<()> {
+const ID_LIST: usize = 101;
+const ID_SEARCH: usize = 102;
+const ID_STATUS: usize = 103;
+const ID_TAB: usize = 104;
+const ID_EXIT: usize = 201;
+const ID_TOPMOST: usize = 202;
+const ID_REFRESH: usize = 203;
+const ID_OPEN_ALL: usize = 204;
+const ID_CLOSE_ALL: usize = 205;
+const ID_SPEED: usize = 210;
+
+/// Tốc độ làm mới giống Task Manager, mili giây; 0 là tạm dừng.
+const SPEEDS: [(PCWSTR, u32); 4] = [
+    (w!("&Nhanh (0,5 giây)"), 500),
+    (w!("&Thường (1 giây)"), 1000),
+    (w!("&Chậm (4 giây)"), 4000),
+    (w!("Tạm &dừng"), 0),
+];
+const DEFAULT_SPEED: usize = 1;
+
+/// Luồng đọc có kết quả mới.
+const WM_TICK: u32 = WM_APP + 1;
+/// Luồng đọc tên app và icon có kết quả mới.
+const WM_DETAILS: u32 = WM_APP + 2;
+
+#[derive(Clone, Copy)]
+struct Controls {
+    window: HWND,
+    tab: HWND,
+    search: HWND,
+    list: HWND,
+    status: HWND,
+}
+
+/// Mở cửa sổ chính và chạy tới khi người dùng đóng. App đang mở thì đưa cửa sổ đó lên.
+pub fn run(timing: Option<OsString>) -> Result<()> {
     // SAFETY: các con trỏ truyền vào là hằng chuỗi tĩnh hoặc biến cục bộ còn sống khi gọi;
     // `window_proc` có đúng chữ ký mà Windows yêu cầu.
     unsafe {
+        if let Ok(window) = FindWindowW(CLASS_NAME, None) {
+            if IsIconic(window).as_bool() {
+                let _ = ShowWindow(window, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(window);
+            return Ok(());
+        }
+        // Luồng đọc chạy trong lúc dựng cửa sổ, để danh sách thường đã có ngay từ lần vẽ đầu.
+        let target = Arc::new(AtomicIsize::new(0));
+        let notify = |message| {
+            let target = target.clone();
+            move || {
+                let window = HWND(target.load(Ordering::Acquire) as *mut _);
+                if !window.is_invalid() {
+                    // Cửa sổ đã đóng thì lệnh gửi chỉ báo lỗi.
+                    let _ = PostMessageW(Some(window), message, WPARAM(0), LPARAM(0));
+                }
+            }
+        };
+        let worker = Worker::start(SPEEDS[DEFAULT_SPEED].1, notify(WM_TICK))?;
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -31,40 +107,85 @@ pub fn run() -> Result<()> {
             hIcon: app_icon(instance, SM_CXICON),
             hIconSm: app_icon(instance, SM_CXSMICON),
             // Theo tài liệu của WNDCLASSEXW: màu hệ thống phải cộng thêm 1.
-            hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as usize as *mut _),
+            hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as usize as *mut _),
             lpszClassName: CLASS_NAME,
             ..Default::default()
         };
         if RegisterClassExW(&class) == 0 {
             return Err(Error::from_thread());
         }
+        let system_dpi = GetDpiForSystem() as i32;
         let window = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
+            WS_EX_CONTROLPARENT,
             CLASS_NAME,
             TITLE,
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            WIDTH,
-            HEIGHT,
+            scale(WIDTH, system_dpi),
+            scale(HEIGHT, system_dpi),
             None,
-            None,
+            Some(create_menu()?),
             Some(instance),
             None,
         )?;
+        startup::mark("Tạo cửa sổ");
+        // Hiện khung ngay rồi mới dựng bên trong. Chưa kích hoạt ở đây, vì lúc đó Windows nạp bộ gõ
+        // và việc này lâu hơn cả phần dựng và vẽ danh sách.
+        let _ = ShowWindow(window, SW_SHOWNA);
+        startup::mark("Hiện khung");
+        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES,
+        });
+        let controls = create_controls(window, instance)?;
+        startup::mark("Tạo tab, danh sách, ô tìm");
         let dpi = GetDpiForWindow(window) as i32;
-        let _ = SetWindowPos(
-            window,
-            None,
-            0,
-            0,
-            scale(WIDTH, dpi),
-            scale(HEIGHT, dpi),
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-        let _ = ShowWindow(window, SW_SHOWNORMAL);
+        processes::start(controls, dpi, worker, notify(WM_DETAILS))?;
+        target.store(window.0 as isize, Ordering::Release);
+        if dpi != system_dpi {
+            let (width, height) = (scale(WIDTH, dpi), scale(HEIGHT, dpi));
+            let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(window, None, 0, 0, width, height, flags);
+        }
+        layout(controls);
+        startup::mark("Phông, sắp chỗ");
+        // Luồng nào xong trước khi có cửa sổ thì không báo được, nên tự lấy ở đây.
+        processes::on_tick();
+        processes::on_details();
+        startup::mark("Lấy danh sách đã đọc");
+        for control in [
+            controls.tab,
+            controls.search,
+            controls.list,
+            controls.status,
+        ] {
+            let _ = ShowWindow(control, SW_SHOWNA);
+            let _ = UpdateWindow(control);
+        }
         let _ = UpdateWindow(window);
-        message_loop()
+        startup::mark("Vẽ lần đầu");
+        let _ = SetForegroundWindow(window);
+        startup::mark("Kích hoạt");
+        finish_timing(window);
+        let _ = SetFocus(Some(controls.list));
+        message_loop(controls)?;
+    }
+    if let (Some(path), Some(report)) = (timing, startup::take()) {
+        std::fs::write(path, report).map_err(|_| Error::from_thread())?;
+    }
+    Ok(())
+}
+
+/// Đang đo lúc mở mà danh sách đã có dữ liệu thì vẽ nốt, ghi lại rồi đóng.
+fn finish_timing(window: HWND) {
+    if startup::is_on() && processes::has_rows() {
+        // SAFETY: cửa sổ còn sống.
+        unsafe {
+            let _ = UpdateWindow(window);
+            startup::mark("Danh sách có dữ liệu");
+            let _ = DestroyWindow(window);
+        }
     }
 }
 
@@ -91,7 +212,7 @@ fn app_icon(instance: HINSTANCE, metric: SYSTEM_METRICS_INDEX) -> HICON {
     }
 }
 
-fn message_loop() -> Result<()> {
+fn message_loop(controls: Controls) -> Result<()> {
     let mut message = MSG::default();
     loop {
         // SAFETY: `message` là biến cục bộ hợp lệ trong suốt vòng lặp.
@@ -99,9 +220,210 @@ fn message_loop() -> Result<()> {
             match GetMessageW(&mut message, None, 0, 0).0 {
                 -1 => return Err(Error::from_thread()),
                 0 => return Ok(()),
+                _ if message.message == WM_KEYDOWN && shortcut(controls, message.wParam.0) => {}
+                // Cho phép di chuyển giữa các control bằng phím Tab.
+                _ if IsDialogMessageW(controls.window, &message).as_bool() => {}
                 _ => {
                     let _ = TranslateMessage(&message);
                     DispatchMessageW(&message);
+                }
+            }
+        }
+    }
+}
+
+/// F5 làm mới, Ctrl+F tìm.
+fn shortcut(controls: Controls, key: usize) -> bool {
+    // SAFETY: các hàm chỉ nhận số và handle của cửa sổ này.
+    unsafe {
+        if key == usize::from(VK_F5.0) {
+            processes::refresh();
+            return true;
+        }
+        if key == usize::from(b'F') && GetKeyState(VK_CONTROL.0.into()) < 0 {
+            let _ = SetFocus(Some(controls.search));
+            return true;
+        }
+    }
+    false
+}
+
+fn create_menu() -> Result<HMENU> {
+    // SAFETY: chữ là chuỗi tĩnh; thực đơn con thuộc về thực đơn cha, và thực đơn cha thuộc về cửa sổ.
+    unsafe {
+        let add = |menu: HMENU, id: usize, text: PCWSTR| AppendMenuW(menu, MF_STRING, id, text);
+        let file = CreatePopupMenu()?;
+        add(file, ID_EXIT, w!("T&hoát"))?;
+        let options = CreatePopupMenu()?;
+        add(options, ID_TOPMOST, w!("&Luôn ở trên cùng"))?;
+        let speed = CreatePopupMenu()?;
+        for (index, (text, _)) in SPEEDS.into_iter().enumerate() {
+            add(speed, ID_SPEED + index, text)?;
+        }
+        check_speed(speed, DEFAULT_SPEED);
+        let view = CreatePopupMenu()?;
+        add(view, ID_REFRESH, w!("&Làm mới ngay\tF5"))?;
+        AppendMenuW(view, MF_POPUP, speed.0 as usize, w!("&Tốc độ làm mới"))?;
+        AppendMenuW(view, MF_SEPARATOR, 0, None)?;
+        add(view, ID_OPEN_ALL, w!("&Mở rộng tất cả"))?;
+        add(view, ID_CLOSE_ALL, w!("Thu &gọn tất cả"))?;
+        let bar = CreateMenu()?;
+        AppendMenuW(bar, MF_POPUP, file.0 as usize, w!("&Tệp"))?;
+        AppendMenuW(bar, MF_POPUP, options.0 as usize, w!("Tùy &chọn"))?;
+        AppendMenuW(bar, MF_POPUP, view.0 as usize, w!("&Xem"))?;
+        Ok(bar)
+    }
+}
+
+fn check_speed(menu: HMENU, index: usize) {
+    let id = |index: usize| (ID_SPEED + index) as u32;
+    // SAFETY: thực đơn còn sống; các mã nằm trong nhóm tốc độ.
+    let _ =
+        unsafe { CheckMenuRadioItem(menu, id(0), id(SPEEDS.len() - 1), id(index), MF_BYCOMMAND.0) };
+}
+
+fn create_controls(window: HWND, instance: HINSTANCE) -> Result<Controls> {
+    let create = |class: PCWSTR, text: PCWSTR, style: WINDOW_STYLE, border, id: usize| {
+        // SAFETY: tên lớp và chữ là chuỗi tĩnh; `window` là cửa sổ cha còn sống.
+        unsafe {
+            CreateWindowExW(
+                border,
+                class,
+                text,
+                // Hiện ra sau khi đã xếp chỗ, để không phải vẽ nhiều lần.
+                WS_CHILD | style,
+                0,
+                0,
+                0,
+                0,
+                Some(window),
+                Some(HMENU(id as *mut _)),
+                Some(instance),
+                None,
+            )
+        }
+    };
+    let flat = WINDOW_EX_STYLE::default();
+    let tab = create(WC_TABCONTROLW, w!(""), WS_CLIPSIBLINGS, flat, ID_TAB)?;
+    let mut name: Vec<u16> = "Tiến trình\0".encode_utf16().collect();
+    let item = TCITEMW {
+        mask: TCIF_TEXT,
+        pszText: PWSTR(name.as_mut_ptr()),
+        ..Default::default()
+    };
+    send(tab, TCM_INSERTITEMW, 0, &raw const item as isize);
+    let list = create(
+        WC_LISTVIEWW,
+        w!("Tiến trình"),
+        processes::list_style() | WS_TABSTOP,
+        flat,
+        ID_LIST,
+    )?;
+    let search = create(
+        w!("EDIT"),
+        w!(""),
+        WINDOW_STYLE(ES_AUTOHSCROLL as u32) | WS_TABSTOP,
+        WS_EX_CLIENTEDGE,
+        ID_SEARCH,
+    )?;
+    let hint = w!("Tìm app (Ctrl+F)");
+    send(search, EM_SETCUEBANNER, 1, hint.0 as isize);
+    let status = create(
+        w!("STATIC"),
+        w!("Đang đọc danh sách tiến trình..."),
+        WINDOW_STYLE::default(),
+        flat,
+        ID_STATUS,
+    )?;
+    Ok(Controls {
+        window,
+        tab,
+        search,
+        list,
+        status,
+    })
+}
+
+fn layout(controls: Controls) {
+    let mut area = RECT::default();
+    // SAFETY: các cửa sổ còn sống; `area` là biến cục bộ.
+    unsafe {
+        let _ = GetClientRect(controls.window, &mut area);
+        let dpi = GetDpiForWindow(controls.window) as i32;
+        let [margin, tab, line, search] =
+            [MARGIN, TAB_HEIGHT, LINE_HEIGHT, SEARCH_WIDTH].map(|value| scale(value, dpi));
+        let (width, height) = (area.right, area.bottom);
+        let bottom = height - line;
+        let search_left = (width - search - margin).max(0);
+        let place = |control: HWND, x: i32, y: i32, width: i32, height: i32| {
+            let (width, height) = (width.max(0), height.max(0));
+            let _ = MoveWindow(control, x, y, width, height, true);
+        };
+        let top = tab + margin / 2;
+        place(controls.tab, 0, margin / 2, search_left - margin, tab);
+        place(controls.search, search_left, margin / 4, search, line);
+        place(controls.list, 0, top, width, bottom - top);
+        let gap = margin / 2;
+        place(
+            controls.status,
+            margin,
+            bottom + gap,
+            width - margin * 2,
+            line - gap,
+        );
+    }
+    processes::fit_columns();
+}
+
+fn send(window: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
+    // SAFETY: con trỏ trong `lparam` (nếu có) trỏ tới biến còn sống tới khi lệnh gửi xong.
+    unsafe { SendMessageW(window, message, Some(WPARAM(wparam)), Some(LPARAM(lparam))).0 }
+}
+
+/// Phông chữ của hộp thoại Windows theo DPI. Bên gọi phải tự huỷ.
+fn message_font(dpi: i32) -> HFONT {
+    let mut metrics = NONCLIENTMETRICSW {
+        cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `metrics` đã khai báo đúng kích thước.
+    unsafe {
+        let _ = SystemParametersInfoForDpi(
+            SPI_GETNONCLIENTMETRICS.0,
+            metrics.cbSize,
+            Some((&raw mut metrics).cast()),
+            0,
+            dpi as u32,
+        );
+        CreateFontIndirectW(&metrics.lfMessageFont)
+    }
+}
+
+fn command(window: HWND, id: usize) {
+    // SAFETY: cửa sổ và thực đơn của nó còn sống.
+    unsafe {
+        match id {
+            ID_EXIT => {
+                let _ = DestroyWindow(window);
+            }
+            ID_TOPMOST => {
+                let is_topmost =
+                    GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+                let (place, check) = match is_topmost {
+                    true => (HWND_NOTOPMOST, MF_UNCHECKED),
+                    false => (HWND_TOPMOST, MF_CHECKED),
+                };
+                let _ = SetWindowPos(window, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                CheckMenuItem(GetMenu(window), id as u32, check.0);
+            }
+            ID_REFRESH => processes::refresh(),
+            ID_OPEN_ALL => processes::open_all(true),
+            ID_CLOSE_ALL => processes::open_all(false),
+            _ => {
+                let index = id.wrapping_sub(ID_SPEED);
+                if let Some((_, interval)) = SPEEDS.get(index) {
+                    processes::set_interval(*interval);
+                    check_speed(GetMenu(window), index);
                 }
             }
         }
@@ -118,6 +440,40 @@ extern "system" fn window_proc(
     // `lparam` trỏ tới đúng cấu trúc nêu trong tài liệu và còn sống trong lúc xử lý.
     unsafe {
         match message {
+            WM_TICK => {
+                processes::on_tick();
+                finish_timing(window);
+                LRESULT(0)
+            }
+            WM_DETAILS => {
+                processes::on_details();
+                LRESULT(0)
+            }
+            WM_SIZE => {
+                let is_minimized = wparam.0 == SIZE_MINIMIZED as usize;
+                processes::set_hidden(is_minimized);
+                if !is_minimized && let Some(controls) = processes::controls() {
+                    layout(controls);
+                }
+                LRESULT(0)
+            }
+            WM_ACTIVATE => {
+                processes::on_activate();
+                DefWindowProcW(window, message, wparam, lparam)
+            }
+            WM_COMMAND => {
+                let (id, code) = (wparam.0 & 0xFFFF, (wparam.0 >> 16) as u32);
+                match (id, code) {
+                    (ID_SEARCH, EN_CHANGE) => processes::search(HWND(lparam.0 as *mut _)),
+                    // Bấm trong thực đơn: mã thông báo là 0.
+                    (id, 0) => command(window, id),
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_NOTIFY if (*(lparam.0 as *const NMHDR)).idFrom == ID_LIST => {
+                processes::on_notify(lparam)
+            }
             WM_GETMINMAXINFO => {
                 let info = &mut *(lparam.0 as *mut MINMAXINFO);
                 let dpi = GetDpiForWindow(window) as i32;
@@ -127,6 +483,7 @@ extern "system" fn window_proc(
             }
             WM_DPICHANGED => {
                 let area = &*(lparam.0 as *const RECT);
+                processes::apply_dpi((wparam.0 & 0xFFFF) as i32);
                 let _ = SetWindowPos(
                     window,
                     None,
@@ -139,6 +496,7 @@ extern "system" fn window_proc(
                 LRESULT(0)
             }
             WM_DESTROY => {
+                processes::stop();
                 PostQuitMessage(0);
                 LRESULT(0)
             }

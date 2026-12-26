@@ -1,5 +1,13 @@
 # Thay đổi
 
+## 0.3.0
+- Tab Tiến trình: chia ba nhóm Ứng dụng, Chạy nền và Windows; gộp các tiến trình cùng app; hiện CPU, RAM, tốc độ đọc/ghi và tô màu theo mức dùng.
+- Bấm đầu cột để sắp xếp, gõ vào ô tìm để lọc (Ctrl+F), F5 để làm mới ngay, chọn tốc độ làm mới trong thực đơn Xem.
+- Thu nhỏ cửa sổ thì app dừng đọc hẳn. Mở app lần nữa thì cửa sổ đang có được đưa lên.
+- Bản này chỉ xem, chưa đóng được app.
+- Cửa sổ hiện sớm hơn: danh sách được đọc trong lúc dựng cửa sổ, phần nặng của Windows chỉ nạp khi cần.
+- Bộ đo ghi thêm số chỉ số thắng, thua ở cuối file kết quả.
+
 ## 0.2.0
 - Đọc được danh sách tiến trình, CPU, RAM, ổ đĩa, dịch vụ và cửa sổ đang mở. Chưa có giao diện cho phần này.
 - Thêm `3-xuat-so-lieu.bat`: ghi số liệu ra file để đối chiếu với Task Manager.
