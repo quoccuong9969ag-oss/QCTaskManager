@@ -258,8 +258,8 @@ Start-Sleep 1
 Write-Host "--- Gỡ khi đã thay file"
 $code = Run-Own $installed "--thay bat"
 $code = Run-Own $installed "--thay xoa-goc"
-$code = Run-Own $installed "--thay go"
-Assert "Gỡ trả lại Task Manager gốc" ($code -eq 0 -and (All-Original) -and -not (Debugger) -and -not (Test-Path $folder) -and -not (Test-Path "HKLM:\SOFTWARE\QCTaskManager")) "mã $code, sót: $(Left)"
+$code = Run-Own $own "--thay go" # Chạy từ ngoài thư mục cài, nên phải xóa được hết ngay
+Assert "Gỡ trả lại Task Manager gốc" ($code -eq 0 -and (All-Original) -and -not (Debugger) -and -not (Test-Path $folder) -and -not (Test-Path "HKLM:\SOFTWARE\QCTaskManager")) "mã $code, sót: $(Left) $(Get-ChildItem $folder -ErrorAction SilentlyContinue | ForEach-Object Name), khóa còn: $(Test-Path 'HKLM:\SOFTWARE\QCTaskManager')"
 
 Write-Host "--- Gỡ khi app đang mở"
 $code = Run-Own $own "--thay bat"
