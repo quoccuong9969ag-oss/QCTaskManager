@@ -49,7 +49,9 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         // Nạp các DLL này lúc mở app làm cửa sổ hiện chậm. Nơi nạp: src/win/delay_load.rs.
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
-        for dll in ["shell32", "pdh", "version", "dwmapi", "psapi", "oleaut32"] {
+        for dll in [
+            "shell32", "pdh", "version", "dwmapi", "psapi", "oleaut32", "iphlpapi",
+        ] {
             println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}.dll");
         }
     }

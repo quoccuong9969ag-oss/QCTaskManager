@@ -7,7 +7,7 @@ pub const WAITING: &str = "…";
 pub const UNKNOWN: &str = "Không đọc được";
 
 /// Một chữ số thập phân, viết theo kiểu Việt Nam: `2.104,5`.
-fn decimal(value: f64) -> String {
+pub fn decimal(value: f64) -> String {
     let tenths = (value.max(0.0) * 10.0).round() as u64;
     match tenths % 10 {
         0 => whole(tenths / 10),
@@ -15,7 +15,7 @@ fn decimal(value: f64) -> String {
     }
 }
 
-fn whole(value: u64) -> String {
+pub fn whole(value: u64) -> String {
     let digits = value.to_string();
     let mut text = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, digit) in digits.chars().enumerate() {
@@ -44,6 +44,27 @@ pub fn transfer(rates: Option<Rates>) -> String {
     rates.map_or(WAITING.to_owned(), |r| {
         format!("{} MB/giây", decimal((r.read + r.written) / MB))
     })
+}
+
+/// Byte mỗi giây.
+pub fn speed(bytes: f64) -> String {
+    match bytes < MB / 10.0 {
+        true => format!(
+            "{} KB/giây",
+            whole((bytes.max(0.0) / 1024.0).round() as u64)
+        ),
+        false => format!("{} MB/giây", decimal(bytes / MB)),
+    }
+}
+
+/// Byte mỗi giây, hiện bằng bit như cách ghi tốc độ mạng.
+pub fn bit_rate(bytes: f64) -> String {
+    let kilobits = bytes.max(0.0) * 8.0 / 1000.0;
+    match kilobits {
+        k if k < 1000.0 => format!("{} Kbps", whole(k.round() as u64)),
+        k if k < 1_000_000.0 => format!("{} Mbps", decimal(k / 1000.0)),
+        k => format!("{} Gbps", decimal(k / 1_000_000.0)),
+    }
 }
 
 /// Phần trăm của cả máy ở đầu cột.
@@ -99,6 +120,11 @@ mod tests {
         assert_eq!(memory(3 << 19), "1,5 MB");
         assert_eq!(memory(1_234_567 << 20), "1.234.567 MB");
         assert_eq!(transfer(rates(0.0, 0.3 * MB)), "0,3 MB/giây");
+        assert_eq!(speed(2048.0), "2 KB/giây");
+        assert_eq!(speed(1.5 * MB), "1,5 MB/giây");
+        assert_eq!(bit_rate(1000.0), "8 Kbps");
+        assert_eq!(bit_rate(125_000_000.0), "1 Gbps");
+        assert_eq!(bit_rate(1_250_000.0), "10 Mbps");
         assert_eq!(percent(Some(33.6)), "34%");
         assert_eq!(percent(None), UNKNOWN);
     }

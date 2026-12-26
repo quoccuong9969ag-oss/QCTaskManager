@@ -174,6 +174,9 @@ function Add-Sample($App, $What, $Value) { $null = $samples.Add([pscustomobject]
 # Windows 10 có 7 tab, bản Server có 5 (không có Lịch sử ứng dụng và Khởi động).
 $tabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Chi tiết", -2))
 
+# Các tab đã làm trong QCTaskManager, theo thứ tự hiện.
+$ownTabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Chi tiết", 2))
+
 # Đang ở chế độ "Ít chi tiết hơn" thì không có tab: bấm nút mở rộng. Task Manager nhớ chế độ này khi đóng.
 function Expand-Taskmgr($Window) {
     $root = $AE::FromHandle($Window)
@@ -188,7 +191,8 @@ function Expand-Taskmgr($Window) {
 function Select-Tab($Window, $Index) {
     $bar = [Win]::Children($Window) | Where-Object { [Win]::ClassOf($_) -eq "SysTabControl32" } | Select-Object -First 1
     $count = if ($bar) { [int][Win]::SendMessage($bar, 0x1304, [IntPtr]::Zero, [IntPtr]::Zero) } else { 0 } # TCM_GETITEMCOUNT
-    if ($count -notin 5, 7) {
+    $isOwn = [Win]::ClassOf($Window) -eq "QCTaskManagerMain"
+    if (-not $isOwn -and $count -notin 5, 7) {
         [Win]::Children($Window) | ForEach-Object { Write-Host "  $([Win]::ClassOf($_))" }
         throw "Thấy $count tab thay vì 7. Mở Task Manager, bấm 'More details', đóng lại rồi chạy lại file đo"
     }
@@ -230,18 +234,15 @@ function Test-Load($Name, $Path, $Tabs) {
     try {
         Start-Sleep -Seconds 2
         $null = [Win]::SetWindowPos($opened.Window, [IntPtr]::Zero, 40, 40, 1000, 640, 0x14)
-        # QCTaskManager mới có một tab nên không phải chuyển.
-        $list = $Tabs
-        if (-not $Tabs) { $list = , @("Tiến trình", 0) }
-        foreach ($tab in $list) {
-            if ($Tabs) { Select-Tab $opened.Window $tab[1] }
+        foreach ($tab in $Tabs) {
+            Select-Tab $opened.Window $tab[1]
             $load = Measure-Load $opened.Process
             Add-Sample $Name "CPU, tab $($tab[0]) (% toàn máy)" $load.Cpu
             Add-Sample $Name "CPU theo GetProcessTimes, tab $($tab[0]) (%)" $load.Ticks
             Add-Sample $Name "RAM riêng, tab $($tab[0]) (MB)" $load.Ram
         }
         # Lần mở sau phải bắt đầu ở tab Tiến trình, vì Task Manager nhớ tab cuối.
-        if ($Tabs) { Select-Tab $opened.Window 0 }
+        Select-Tab $opened.Window 0
         $null = [Win]::ShowWindow($opened.Window, 6)
         Start-Sleep -Milliseconds 500
         if (-not [Win]::IsIconic($opened.Window)) { throw "Không thu nhỏ được $Name" }
@@ -263,7 +264,7 @@ if ($LanDau) {
     $warm = Open-App $taskmgr
     try { Start-Sleep -Seconds 3; Expand-Taskmgr $warm.Window; Select-Tab $warm.Window 0; Start-Sleep -Seconds 1 } finally { Close-App $warm.Process }
     $warm = Open-App $Exe; Close-App $warm.Process
-    $minutes = if ($ChiMo) { 2 } else { [math]::Ceiling($Runs * 6 * ($CpuSeconds + $SettleSeconds) / 60) }
+    $minutes = if ($ChiMo) { 2 } else { [math]::Ceiling($Runs * 8 * ($CpuSeconds + $SettleSeconds) / 60) }
     Write-Host "Đang đo, khoảng $minutes phút. Đừng dùng máy trong lúc này."
 }
 foreach ($run in 1..$Runs) {
@@ -272,7 +273,7 @@ foreach ($run in 1..$Runs) {
     Test-Open $own $Exe "Mở lại"
     if ($LanDau -or $ChiMo) { continue }
     Test-Load "Task Manager" $taskmgr $tabs
-    Test-Load $own $Exe $null
+    Test-Load $own $Exe $ownTabs
 }
 
 function Median($Values) {

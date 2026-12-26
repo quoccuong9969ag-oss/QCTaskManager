@@ -1,5 +1,11 @@
 # Thay đổi
 
+## 0.5.0
+- Tab Hiệu năng: biểu đồ 60 giây của CPU, RAM, từng ổ đĩa (ghi rõ SSD hay HDD), card mạng và card đồ họa.
+- Tab Chi tiết: mỗi tiến trình một dòng, có trạng thái, tên người dùng và mô tả.
+- Trong tab Chi tiết, chuột phải để kết thúc cả cây tiến trình, đổi mức ưu tiên hoặc chọn nhân CPU.
+- Ctrl+Tab để đổi tab. Rời tab nào thì app thôi đọc số liệu của tab đó.
+
 ## 0.4.0
 - Đóng app bằng nút Đóng app, phím Delete hoặc chuột phải. App được đóng nhẹ trước, như bấm X, nên vẫn hỏi lưu file.
 - Chỉ mời buộc đóng khi app bị treo hoặc không có cửa sổ, và luôn hỏi lại trước khi làm.

@@ -164,16 +164,22 @@ impl Counters {
     }
 }
 
+/// Tách `0 C: D:` thành số ổ và các chữ ổ.
+pub fn disk_name(name: &str) -> (Option<u32>, String) {
+    let (number, letters) = name.split_once(' ').unwrap_or((name, ""));
+    (number.parse().ok(), letters.to_owned())
+}
+
 /// Ghép hai bộ đếm theo tên ổ, như `0 C: D:`. Bỏ dòng tổng.
 fn disks(idle: Vec<(String, f64)>, delay: Option<Vec<(String, f64)>>) -> Vec<Disk> {
     idle.into_iter()
         .filter(|(name, _)| name != "_Total")
         .map(|(name, idle)| {
             let delay = delay.iter().flatten().find(|(other, _)| *other == name);
-            let (number, letters) = name.split_once(' ').unwrap_or((&name, ""));
+            let (number, letters) = disk_name(&name);
             Disk {
-                number: number.parse().ok(),
-                letters: letters.to_owned(),
+                number,
+                letters,
                 busy: (100.0 - idle).clamp(0.0, 100.0),
                 delay_ms: delay.map(|(_, seconds)| seconds * 1000.0),
             }

@@ -5,8 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{ClientToScreen, DeleteObject, HFONT, InvalidateRect};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, DeleteObject, HFONT};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_LEFT, VK_RIGHT, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -14,12 +13,15 @@ use windows::core::{HSTRING, PWSTR, Result};
 
 use super::details::{Detail, Details, Request};
 use super::draw::{self, Arrow, COLUMNS, Cells, Layout, Mark};
-use super::{Controls, actions, message_font, scale, send};
+use super::list as rows;
+use super::{Controls, actions, message_font, performance, process_details, scale, send};
 use crate::act::Target;
-use crate::model::list::{self, Column, Id, Item, Kind, Row, SECTIONS, Title, View};
+use crate::model::list::{self, Column, Id, Item, Kind, Row, SECTIONS, Title};
+use crate::model::performance::Memory;
 use crate::model::text;
+use crate::read::performance::Focus;
 use crate::read::system;
-use crate::read::worker::{Tick, Worker};
+use crate::read::worker::{Data, Tick, View, Worker};
 
 /// Độ rộng ba cột số ở 96 DPI. Cột tên lấy phần còn lại.
 const NUMBER_WIDTHS: [i32; COLUMNS - 1] = [90, 100, 170];
@@ -39,7 +41,7 @@ struct State {
     /// Cùng thứ tự với `tick.items`.
     titles: Vec<Title>,
     rows: Vec<Row>,
-    view: View,
+    view: list::View,
     selected: Option<Id>,
     /// Đang tự chuyển lựa chọn theo dòng, không phải người dùng chọn.
     is_moving: bool,
@@ -84,10 +86,6 @@ thread_local! {
 
 fn with_state<T>(action: impl FnOnce(&mut State) -> T) -> Option<T> {
     STATE.with(|state| state.try_borrow_mut().ok()?.as_mut().map(action))
-}
-
-pub fn list_style() -> WINDOW_STYLE {
-    WINDOW_STYLE(LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS)
 }
 
 pub fn controls() -> Option<Controls> {
@@ -142,7 +140,7 @@ pub fn start(
         tick: None,
         titles: Vec::new(),
         rows: Vec::new(),
-        view: View {
+        view: list::View {
             sort: Column::Name,
             descending: false,
             search: String::new(),
@@ -170,6 +168,8 @@ pub fn start(
 
 /// Dừng luồng đọc và trả lại mọi thứ khi cửa sổ bị huỷ.
 pub fn stop() {
+    process_details::stop();
+    performance::stop();
     drop(STATE.take());
 }
 
@@ -209,6 +209,7 @@ pub fn apply_dpi(dpi: i32) {
         controls.list,
         controls.status,
         controls.button,
+        controls.details,
     ] {
         send(control, WM_SETFONT, new.0.0 as usize, 1);
     }
@@ -261,6 +262,46 @@ pub fn set_interval(interval: u32) {
     with_state(|state| state.worker.set_interval(interval));
 }
 
+pub fn show(view: View) {
+    with_state(|state| state.worker.show(view));
+}
+
+pub fn focus(focus: Focus) {
+    with_state(|state| state.worker.focus(focus));
+}
+
+/// Ghi nhận cửa sổ của tab vừa được tạo.
+pub fn set_controls(controls: Controls) {
+    let font = with_state(|state| {
+        state.controls = controls;
+        state.font
+    });
+    if let Some(font) = font
+        && !controls.details.is_invalid()
+    {
+        send(controls.details, WM_SETFONT, font.0 as usize, 0);
+    }
+}
+
+pub fn dpi() -> i32 {
+    with_state(|state| state.dpi).unwrap_or(super::BASE_DPI)
+}
+
+/// Chữ trong ô tìm, đã đổi sang chữ thường.
+pub fn search_text() -> String {
+    with_state(|state| state.view.search.clone()).unwrap_or_default()
+}
+
+/// Tên app ghi trong từng file. File chưa đọc thì hỏi luồng nền và trả về `None`.
+pub fn names<'a>(paths: impl Iterator<Item = Option<&'a Arc<str>>>) -> Vec<Option<Arc<str>>> {
+    with_state(|state| {
+        paths
+            .map(|path| state.name(path?).map(|title| title.text.clone()))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 pub fn set_hidden(is_hidden: bool) {
     with_state(|state| state.worker.set_hidden(is_hidden));
 }
@@ -269,6 +310,8 @@ pub fn on_activate() {
     if with_state(|state| state.is_stale) == Some(true) {
         repaint();
     }
+    process_details::on_activate();
+    performance::on_activate();
 }
 
 pub fn search(edit: HWND) {
@@ -277,7 +320,10 @@ pub fn search(edit: HWND) {
     let length = unsafe { GetWindowTextW(edit, &mut buffer) } as usize;
     let text = String::from_utf16_lossy(buffer.get(..length).unwrap_or_default()).to_lowercase();
     with_state(|state| state.view.search = text);
-    rebuild(false);
+    match super::view() {
+        View::Details => process_details::rebuild(),
+        _ => rebuild(false),
+    }
 }
 
 pub fn open_all(is_open: bool) {
@@ -339,14 +385,21 @@ pub fn on_tick() {
     match with_state(|state| state.worker.take()).flatten() {
         None => {}
         Some(Err(error)) => set_status(format!("Không đọc được danh sách tiến trình: {error}")),
-        Some(Ok(tick)) => {
-            let status = status(&tick);
+        Some(Ok(Data::Performance(sample))) => {
+            if let Some(memory) = &sample.memory {
+                set_status(status(memory.processes as usize, sample.memory.as_ref()));
+            }
+            performance::on_tick(&sample);
+        }
+        Some(Ok(Data::Details(tick))) => {
+            set_status(status(tick.rows.len(), tick.memory.as_ref()));
+            process_details::on_tick(tick);
+        }
+        Some(Ok(Data::Processes(tick))) => {
+            let status = status(tick.processes, tick.memory.as_ref());
             with_state(|state| {
                 for path in tick.items.iter().filter_map(|item| item.path.as_ref()) {
-                    if !state.names.contains_key(path) {
-                        state.names.insert(path.clone(), None);
-                        state.details.ask(Request::Name(path.clone()));
-                    }
+                    state.name(path);
                 }
                 // Nhóm đã đóng hết thì quên trạng thái mở của nó.
                 let alive: HashSet<&Arc<str>> = tick.items.iter().map(|item| &item.key).collect();
@@ -355,13 +408,13 @@ pub fn on_tick() {
             });
             update_heads();
             set_status(status);
-            rebuild(should_hold());
+            rebuild(is_held());
         }
     }
 }
 
-fn status(tick: &Tick) -> String {
-    let memory = match &tick.memory {
+fn status(processes: usize, memory: Option<&Memory>) -> String {
+    let memory = match memory {
         Some(memory) => {
             let gb =
                 |bytes: u64| format!("{:.1}", bytes as f64 / f64::from(1 << 30)).replace('.', ",");
@@ -370,7 +423,7 @@ fn status(tick: &Tick) -> String {
         }
         None => "Không đọc được RAM".to_owned(),
     };
-    format!("{} tiến trình. {memory}", tick.processes)
+    format!("{processes} tiến trình. {memory}")
 }
 
 pub fn on_details() {
@@ -399,24 +452,29 @@ pub fn on_details() {
         has_names
     });
     match has_names {
-        Some(true) => rebuild(should_hold()),
+        Some(true) if super::view() == View::Details => process_details::rebuild(),
+        Some(true) => rebuild(is_held()),
         _ => repaint(),
     }
 }
 
+fn is_held() -> bool {
+    let state = with_state(|state| (state.selected.is_some(), state.controls.list));
+    state.is_some_and(|(has_selection, list)| should_hold(has_selection, Some(list)))
+}
+
 /// Giữ thứ tự dòng khi người dùng đang trỏ vào danh sách hoặc đã chọn một dòng, để không bấm nhầm.
-fn should_hold() -> bool {
-    let Some((controls, has_selection)) =
-        with_state(|state| (state.controls, state.selected.is_some()))
-    else {
-        return false;
-    };
+pub fn should_hold(has_selection: bool, list: Option<HWND>) -> bool {
+    let mut window = HWND::default();
+    if let Some(controls) = controls() {
+        window = controls.window;
+    }
     let mut cursor = POINT::default();
     // SAFETY: `cursor` là biến cục bộ; các hàm chỉ hỏi thông tin.
     let is_pointing = unsafe {
-        GetForegroundWindow() == controls.window
+        GetForegroundWindow() == window
             && GetCursorPos(&mut cursor).is_ok()
-            && WindowFromPoint(cursor) == controls.list
+            && Some(WindowFromPoint(cursor)) == list
     };
     has_selection || is_pointing
 }
@@ -453,7 +511,7 @@ fn rebuild(is_held: bool) {
         let flags = (LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL) as isize;
         send(list, LVM_SETITEMCOUNT, count, flags);
     }
-    if selected_row(list) != selected {
+    if rows::selected(list) != selected {
         select(list, selected);
     }
     // App đang chọn vừa đóng.
@@ -474,11 +532,6 @@ fn title(item: &Item, names: &HashMap<Arc<str>, Option<Title>>) -> Title {
     known.unwrap_or_else(|| Title::new(&item.name))
 }
 
-fn selected_row(list: HWND) -> Option<usize> {
-    let from = usize::MAX; // -1: tìm từ đầu.
-    usize::try_from(send(list, LVM_GETNEXTITEM, from, LVNI_SELECTED as isize)).ok()
-}
-
 /// Chọn lại đúng dòng cũ sau khi danh sách đổi thứ tự.
 fn select(list: HWND, row: Option<usize>) {
     let wanted = with_state(|state| {
@@ -486,17 +539,8 @@ fn select(list: HWND, row: Option<usize>) {
         state.selected.clone()
     })
     .flatten();
-    let mask = LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0);
-    let mut item = LVITEMW {
-        stateMask: mask,
-        ..Default::default()
-    };
-    send(list, LVM_SETITEMSTATE, usize::MAX, &raw const item as isize);
-    if let Some(row) = row {
-        item.state = mask;
-        send(list, LVM_SETITEMSTATE, row, &raw const item as isize);
-    }
-    // Hai lệnh trên báo LVN_ITEMCHANGED, làm mất lựa chọn đang nhớ.
+    rows::select(list, row);
+    // Lệnh trên báo LVN_ITEMCHANGED, làm mất lựa chọn đang nhớ.
     with_state(|state| {
         state.selected = wanted;
         state.is_moving = false;
@@ -554,7 +598,7 @@ pub fn selected_place() -> POINT {
     let mut place = POINT::default();
     if let Some((list, edge)) = with_state(|state| (state.controls.list, state.layout.arrow_right))
     {
-        if let Some(area) = selected_row(list).and_then(|row| row_area(list, row)) {
+        if let Some(area) = rows::selected(list).and_then(|row| rows::row_area(list, row)) {
             place = POINT {
                 x: area.left + edge,
                 y: area.bottom,
@@ -567,7 +611,7 @@ pub fn selected_place() -> POINT {
 }
 
 /// Lựa chọn vừa mất. Giữ câu thông báo, như "Đã đóng ...", chỉ khóa nút.
-fn update_actions() {
+pub fn update_actions() {
     let note = with_state(|state| state.note.clone()).flatten();
     actions::on_selection();
     if note.is_some() {
@@ -579,12 +623,10 @@ fn update_actions() {
 
 /// So từng ô đang nhìn thấy với những gì đã vẽ, chỉ yêu cầu vẽ lại ô khác.
 fn repaint() {
-    let Some((window, list)) = with_state(|state| (state.controls.window, state.controls.list))
-    else {
+    let Some(list) = with_state(|state| state.controls.list) else {
         return;
     };
-    // SAFETY: cửa sổ còn sống; hàm chỉ hỏi thông tin.
-    if unsafe { IsIconic(window) }.as_bool() || is_covered(window) {
+    if rows::is_out_of_sight(list) {
         with_state(|state| state.is_stale = true);
         return;
     }
@@ -615,18 +657,18 @@ fn repaint() {
     };
     let (changed, gone) = changed;
     for (row, columns) in changed {
-        let Some(area) = row_area(list, row) else {
+        let Some(area) = rows::row_area(list, row) else {
             continue;
         };
         if columns == [true; COLUMNS] {
-            invalidate(list, area);
+            rows::invalidate(list, area);
             continue;
         }
         let mut left = area.left;
         for (width, is_changed) in widths.into_iter().zip(columns) {
             let right = left + width;
             if is_changed {
-                invalidate(
+                rows::invalidate(
                     list,
                     RECT {
                         left,
@@ -639,28 +681,8 @@ fn repaint() {
         }
     }
     if let Some(row) = gone {
-        let mut area = RECT::default();
-        // SAFETY: danh sách còn sống; `area` là biến cục bộ.
-        let _ = unsafe { GetClientRect(list, &mut area) };
-        if let Some(last) = row.checked_sub(1).and_then(|row| row_area(list, row)) {
-            area.top = last.bottom;
-        }
-        // SAFETY: danh sách còn sống; cần xoá nền vì không còn dòng nào vẽ lên đó.
-        let _ = unsafe { InvalidateRect(Some(list), Some(&area), true) };
+        rows::erase_below(list, row);
     }
-}
-
-fn invalidate(list: HWND, area: RECT) {
-    // SAFETY: danh sách còn sống; `area` là biến cục bộ.
-    let _ = unsafe { InvalidateRect(Some(list), Some(&area), false) };
-}
-
-fn row_area(list: HWND, row: usize) -> Option<RECT> {
-    let mut area = RECT {
-        left: LVIR_BOUNDS as i32,
-        ..Default::default()
-    };
-    (send(list, LVM_GETITEMRECT, row, &raw mut area as isize) != 0).then_some(area)
 }
 
 /// Cột nào của dòng phải vẽ lại.
@@ -684,51 +706,16 @@ fn differences(old: Option<&Cells>, new: &Cells) -> [bool; COLUMNS] {
     })
 }
 
-/// Cửa sổ đang dùng che kín cửa sổ này. Che bằng nhiều cửa sổ ghép lại thì không nhận ra; khi đó app
-/// chỉ vẽ thừa chứ không sai.
-fn is_covered(window: HWND) -> bool {
-    let bounds = |window: HWND| {
-        let mut area = RECT::default();
-        // SAFETY: `area` là biến cục bộ và được truyền kèm đúng kích thước.
-        unsafe {
-            DwmGetWindowAttribute(
-                window,
-                DWMWA_EXTENDED_FRAME_BOUNDS,
-                (&raw mut area).cast(),
-                size_of::<RECT>() as u32,
-            )
-        }
-        .ok()
-        .map(|()| area)
-    };
-    // SAFETY: các hàm chỉ hỏi thông tin.
-    let front = unsafe {
-        let front = GetForegroundWindow();
-        let style = |window| GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
-        // Cửa sổ có thể trong suốt thì không coi là che.
-        if front.is_invalid()
-            || front == window
-            || style(window) & WS_EX_TOPMOST.0 != 0
-            || style(front) & (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 != 0
-            || !IsWindowVisible(front).as_bool()
-            || IsIconic(front).as_bool()
-        {
-            return false;
-        }
-        front
-    };
-    match (bounds(window), bounds(front)) {
-        (Some(own), Some(front)) => {
-            front.left <= own.left
-                && front.top <= own.top
-                && front.right >= own.right
-                && front.bottom >= own.bottom
-        }
-        _ => false,
-    }
-}
-
 impl State {
+    /// Mỗi file chỉ hỏi một lần.
+    fn name(&mut self, path: &Arc<str>) -> Option<&Title> {
+        if !self.names.contains_key(path) {
+            self.names.insert(path.clone(), None);
+            self.details.ask(Request::Name(path.clone()));
+        }
+        self.names.get(path)?.as_ref()
+    }
+
     fn cells(&mut self, row: usize) -> Option<Cells> {
         let row = self.rows.get(row)?;
         let tick = self.tick.as_ref()?;
@@ -906,7 +893,11 @@ pub unsafe fn on_notify(lparam: LPARAM) -> LRESULT {
         match header.code {
             LVN_GETDISPINFOW => {
                 let item = &mut (*(lparam.0 as *mut NMLVDISPINFOW)).item;
-                fill_text(item);
+                let text = with_state(|state| {
+                    let cells = state.cells(usize::try_from(item.iItem).ok()?)?;
+                    cells.texts.into_iter().nth(item.iSubItem as usize)
+                });
+                rows::write_text(item, &text.flatten().unwrap_or_default());
             }
             LVN_COLUMNCLICK => {
                 let index = (*(lparam.0 as *const NMLISTVIEW)).iSubItem as usize;
@@ -915,7 +906,7 @@ pub unsafe fn on_notify(lparam: LPARAM) -> LRESULT {
                 }
             }
             LVN_ITEMCHANGED => {
-                let row = selected_row(list);
+                let row = rows::selected(list);
                 let is_changed = with_state(|state| {
                     if state.is_moving {
                         return false;
@@ -934,7 +925,7 @@ pub unsafe fn on_notify(lparam: LPARAM) -> LRESULT {
                 let click = &*(lparam.0 as *const NMITEMACTIVATE);
                 if let Ok(row) = usize::try_from(click.iItem) {
                     let edge = with_state(|state| state.layout.arrow_right).unwrap_or(0);
-                    let left = row_area(list, row).map_or(0, |area| area.left);
+                    let left = rows::row_area(list, row).map_or(0, |area| area.left);
                     let is_on_arrow = click.ptAction.x < left + edge;
                     // Bấm đúp vào mũi tên là hai lần bấm, mỗi lần đổi một lượt.
                     if is_on_arrow || header.code == NM_DBLCLK {
@@ -950,7 +941,7 @@ pub unsafe fn on_notify(lparam: LPARAM) -> LRESULT {
                     key if key == VK_SPACE.0 => Some(None),
                     _ => None,
                 };
-                if let (Some(wanted), Some(row)) = (wanted, selected_row(list)) {
+                if let (Some(wanted), Some(row)) = (wanted, rows::selected(list)) {
                     toggle(row, wanted);
                 }
             }
@@ -962,29 +953,6 @@ pub unsafe fn on_notify(lparam: LPARAM) -> LRESULT {
         }
     }
     LRESULT(0)
-}
-
-/// Chữ của một ô, cho trình đọc màn hình và các công cụ hỗ trợ.
-///
-/// # Safety
-/// `item` phải là cấu trúc danh sách gửi kèm `LVN_GETDISPINFOW`.
-unsafe fn fill_text(item: &mut LVITEMW) {
-    if !item.mask.contains(LVIF_TEXT) || item.cchTextMax <= 0 {
-        return;
-    }
-    let text = with_state(|state| {
-        let cells = state.cells(usize::try_from(item.iItem).ok()?)?;
-        cells.texts.into_iter().nth(item.iSubItem as usize)
-    });
-    let room = item.cchTextMax as usize - 1;
-    let text = text.flatten().unwrap_or_default();
-    let units: Vec<u16> = text.encode_utf16().take(room).chain([0]).collect();
-    // SAFETY: vùng nhớ có `cchTextMax` ký tự và `units` không dài hơn thế.
-    unsafe {
-        item.pszText
-            .0
-            .copy_from_nonoverlapping(units.as_ptr(), units.len());
-    }
 }
 
 /// # Safety
@@ -999,7 +967,7 @@ unsafe fn custom_draw(list: HWND, info: &NMLVCUSTOMDRAW) -> u32 {
         }
         CDDS_ITEMPREPAINT => {
             let row = draw.dwItemSpec;
-            let Some(area) = row_area(list, row) else {
+            let Some(area) = rows::row_area(list, row) else {
                 return CDRF_DODEFAULT;
             };
             // SAFETY: hàm chỉ hỏi thông tin.

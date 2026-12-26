@@ -1,9 +1,12 @@
 //! Tính toán trên số liệu đã đọc. Không gọi Windows nên thử được ở mọi hệ điều hành.
 
+pub mod details;
 pub mod group;
 pub mod list;
+pub mod performance;
 pub mod rules;
 pub mod text;
+pub mod tree;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -35,6 +38,8 @@ pub struct Process {
     /// Số byte đã đọc và ghi, gồm cả bộ nhớ đệm và thiết bị khác ổ đĩa.
     pub read: u64,
     pub written: u64,
+    /// Mọi luồng đang bị Windows tạm dừng, thường là app Store chạy nền.
+    pub is_suspended: bool,
 }
 
 /// Một lần đọc danh sách. `at` là thời điểm trên đồng hồ chỉ chạy tới.
@@ -154,6 +159,7 @@ pub(crate) mod tests {
             commit: 0,
             read: 0,
             written: 0,
+            is_suspended: false,
         }
     }
 

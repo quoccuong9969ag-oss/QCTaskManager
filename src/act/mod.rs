@@ -4,5 +4,6 @@ pub mod close;
 pub mod explorer;
 mod guard;
 pub mod run;
+pub mod tune;
 
 pub use guard::{Refusal, Target, check};

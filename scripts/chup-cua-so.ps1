@@ -6,6 +6,8 @@ Add-Type @"
 using System; using System.Runtime.InteropServices;
 public static class Native {
     public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr a, IntPtr b);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr w, int id);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out Rect r);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w, IntPtr dc, uint flags);
 }
@@ -16,6 +18,9 @@ try {
     Start-Sleep -Seconds 3
     $app.Refresh()
     if ($app.MainWindowTitle -ne "QCTaskManager") { throw "Cửa sổ lạ: '$($app.MainWindowTitle)'" }
+    foreach ($tab in 0..2) {
+    $null = [Native]::SendMessage([Native]::GetDlgItem($app.MainWindowHandle, 104), 0x1330, [IntPtr]$tab, [IntPtr]::Zero) # TCM_SETCURFOCUS
+    Start-Sleep -Seconds 5
     $r = New-Object Native+Rect
     [Native]::GetWindowRect($app.MainWindowHandle, [ref]$r) | Out-Null
     $image = New-Object Drawing.Bitmap ($r.Right - $r.Left), ($r.Bottom - $r.Top)
@@ -23,7 +28,8 @@ try {
     $dc = $canvas.GetHdc()
     [Native]::PrintWindow($app.MainWindowHandle, $dc, 2) | Out-Null
     $canvas.ReleaseHdc($dc)
-    $image.Save((Join-Path (Resolve-Path $Out).Path "cua-so.png"))
+    $image.Save((Join-Path (Resolve-Path $Out).Path "cua-so-$tab.png"))
+    }
     if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(5000)) { throw "App không đóng khi bấm X" }
     if ($app.ExitCode -ne 0) { throw "Mã thoát $($app.ExitCode)" }
 } finally {

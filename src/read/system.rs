@@ -18,6 +18,7 @@ use windows::Win32::System::Threading::{
 use windows::core::{HSTRING, Result};
 
 use crate::model::CpuTimes;
+use crate::model::performance::Memory;
 use crate::win::handle::Handle;
 
 /// Số luồng CPU, không bao giờ là 0.
@@ -41,14 +42,6 @@ pub fn cpu_times() -> Result<CpuTimes> {
     })
 }
 
-/// Dung lượng tính bằng byte.
-pub struct Memory {
-    pub total: u64,
-    pub free: u64,
-    pub commit: u64,
-    pub commit_limit: u64,
-}
-
 pub fn memory() -> Result<Memory> {
     let mut status = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
@@ -69,6 +62,13 @@ pub fn memory() -> Result<Memory> {
         free: status.ullAvailPhys,
         commit: (info.CommitTotal * info.PageSize) as u64,
         commit_limit: (info.CommitLimit * info.PageSize) as u64,
+        paged_pool: (info.KernelPaged * info.PageSize) as u64,
+        nonpaged_pool: (info.KernelNonpaged * info.PageSize) as u64,
+        processes: info.ProcessCount,
+        threads: info.ThreadCount,
+        handles: info.HandleCount,
+        cached: None,
+        modified: None,
     })
 }
 

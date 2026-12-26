@@ -15,7 +15,7 @@ use super::scale;
 
 pub const COLUMNS: usize = 4;
 
-const fn rgb(red: u32, green: u32, blue: u32) -> COLORREF {
+pub const fn rgb(red: u32, green: u32, blue: u32) -> COLORREF {
     COLORREF(red | green << 8 | blue << 16)
 }
 
@@ -28,9 +28,9 @@ const HEAT: [COLORREF; 5] = [
     rgb(0xFF, 0x9D, 0x4D),
 ];
 const HEADING: COLORREF = rgb(0x00, 0x33, 0x99);
-const SELECTED: COLORREF = rgb(0xCC, 0xE8, 0xFF);
+pub const SELECTED: COLORREF = rgb(0xCC, 0xE8, 0xFF);
 /// Chữ trên nền màu của app. Nền của Windows thì dùng màu chữ của Windows.
-const DARK: COLORREF = rgb(0, 0, 0);
+pub const DARK: COLORREF = rgb(0, 0, 0);
 const ARROW: COLORREF = rgb(0x60, 0x60, 0x60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -155,7 +155,56 @@ pub unsafe fn row(
     }
 }
 
-unsafe fn fill(dc: HDC, area: RECT, color: COLORREF) {
+/// Một dòng chỉ có chữ. `cells` gồm khung, chữ và có phải cột số không.
+///
+/// # Safety
+/// `dc` phải còn dùng được trong lúc gọi.
+pub unsafe fn plain_row(
+    dc: HDC,
+    row: RECT,
+    cells: impl Iterator<Item = (RECT, String, bool)>,
+    padding: i32,
+    mark: Mark,
+) {
+    // SAFETY: `dc` còn dùng được theo điều kiện của hàm.
+    unsafe {
+        SetBkMode(dc, TRANSPARENT);
+        let (back, ink) = match mark {
+            Mark::None => (
+                COLORREF(GetSysColor(COLOR_WINDOW)),
+                COLORREF(GetSysColor(COLOR_WINDOWTEXT)),
+            ),
+            _ => (SELECTED, DARK),
+        };
+        SetTextColor(dc, ink);
+        let mut right = row.left;
+        for (cell, text, is_number) in cells {
+            right = cell.right;
+            if !RectVisible(dc, &cell).as_bool() {
+                continue;
+            }
+            if is_number {
+                number(dc, &text, cell, padding, back);
+                continue;
+            }
+            fill(dc, cell, back);
+            let inside = RECT {
+                left: cell.left + padding,
+                right: cell.right - padding,
+                ..cell
+            };
+            name(dc, &text, inside);
+        }
+        if right < row.right {
+            fill(dc, RECT { left: right, ..row }, back);
+        }
+        if mark == Mark::Focused {
+            let _ = DrawFocusRect(dc, &row);
+        }
+    }
+}
+
+pub unsafe fn fill(dc: HDC, area: RECT, color: COLORREF) {
     // SAFETY: `dc` còn dùng được; DC_BRUSH là cọ có sẵn của Windows.
     unsafe {
         SetDCBrushColor(dc, color);

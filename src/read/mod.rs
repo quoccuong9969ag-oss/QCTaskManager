@@ -2,8 +2,10 @@
 
 pub mod counters;
 pub mod path;
+pub mod performance;
 pub mod process;
 pub mod service;
 pub mod system;
+pub mod user;
 pub mod window;
 pub mod worker;

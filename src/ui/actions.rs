@@ -1,6 +1,7 @@
 //! Nút Đóng app, thực đơn chuột phải và các lệnh ở thực đơn Tệp. Việc phải chờ chạy ở luồng riêng.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
@@ -17,9 +18,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::processes::{self, Selection};
-use super::{Controls, WM_ACTION, dialogs};
+use super::{Controls, WM_ACTION, dialogs, process_details};
 use crate::act::close::{self, Outcome};
+use crate::act::tune::{self, Failure, PRIORITIES};
 use crate::act::{Refusal, check, explorer, run};
+use crate::read::worker::View;
 use crate::win::{self, elevation};
 
 const ID_CLOSE: usize = 1;
@@ -28,6 +31,9 @@ const ID_RESTART: usize = 3;
 const ID_FOLDER: usize = 4;
 const ID_PROPERTIES: usize = 5;
 const ID_COPY: usize = 6;
+const ID_TREE: usize = 7;
+const ID_CPUS: usize = 8;
+const ID_PRIORITY: usize = 20;
 
 /// Kết quả của một việc chạy ở luồng riêng.
 enum Done {
@@ -71,7 +77,7 @@ pub fn on_selection() {
     let Some(controls) = processes::controls() else {
         return;
     };
-    let verdict = processes::selection().map(|selection| check(&selection.targets));
+    let verdict = super::selection().map(|selection| check(&selection.targets));
     let note = match &verdict {
         Some(Err(refusal @ (Refusal::Locked | Refusal::Own | Refusal::NeedsAdmin))) => {
             Some(reason(*refusal))
@@ -119,7 +125,7 @@ pub fn close_selected(controls: Controls) {
     if IS_BUSY.get() {
         return;
     }
-    let Some(selection) = processes::selection() else {
+    let Some(selection) = super::selection() else {
         return;
     };
     match check(&selection.targets) {
@@ -149,7 +155,7 @@ fn force(controls: Controls, selection: Selection, why: &str) {
     }
     let count = match selection.targets.len() {
         1 => String::new(),
-        count => format!(" {count} tiến trình của app sẽ bị đóng cùng lúc."),
+        count => format!(" {count} tiến trình sẽ bị đóng cùng lúc."),
     };
     let text = format!("{why}File chưa lưu sẽ mất.{count}");
     let heading = format!("Buộc đóng {}?", selection.name);
@@ -334,13 +340,15 @@ fn show(window: HWND) {
 
 /// Chuột phải hoặc phím Menu trên danh sách. `place` là `None` khi dùng bàn phím.
 pub fn context_menu(controls: Controls, place: Option<POINT>) {
-    let Some(selection) = processes::selection() else {
+    let Some(selection) = super::selection() else {
         return;
     };
-    let place = place.unwrap_or_else(processes::selected_place);
+    let place = place.unwrap_or_else(super::selected_place);
     let verdict = check(&selection.targets);
     let allow = |is_allowed: bool| if is_allowed { MF_ENABLED } else { MF_GRAYED };
     let can_close = verdict.is_ok() && !IS_BUSY.get();
+    let is_details = super::view() == View::Details;
+    let target = selection.targets.first();
     // SAFETY: thực đơn do ta tạo và huỷ ở đây; chữ là chuỗi tĩnh.
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else {
@@ -358,6 +366,24 @@ pub fn context_menu(controls: Controls, place: Option<POINT>) {
         } else {
             add(allow(can_close), ID_CLOSE, w!("&Đóng app\tDelete"));
             add(allow(can_close), ID_FORCE, w!("&Buộc đóng..."));
+        }
+        if is_details {
+            add(allow(can_close), ID_TREE, w!("Kết thúc &cả cây..."));
+            if let Ok(priority) = CreatePopupMenu() {
+                let current = target.and_then(tune::priority);
+                for (index, (_, name)) in PRIORITIES.iter().enumerate() {
+                    let name = HSTRING::from(*name);
+                    let _ = AppendMenuW(priority, MF_STRING, ID_PRIORITY + index, &name);
+                }
+                if let Some(current) = current {
+                    let id = |index: usize| (ID_PRIORITY + index) as u32;
+                    let last = id(PRIORITIES.len() - 1);
+                    let _ = CheckMenuRadioItem(priority, id(0), last, id(current), MF_BYCOMMAND.0);
+                }
+                let flags = MF_POPUP | allow(verdict.is_ok());
+                add(flags, priority.0 as usize, w!("Mức &ưu tiên"));
+            }
+            add(allow(verdict.is_ok()), ID_CPUS, w!("Chọn &nhân CPU..."));
         }
         add(MF_SEPARATOR, 0, PCWSTR::null());
         add(
@@ -383,8 +409,80 @@ pub fn context_menu(controls: Controls, place: Option<POINT>) {
         ID_FOLDER => open_folder(controls, selection.path),
         ID_PROPERTIES => properties(controls, selection.path),
         ID_COPY => copy(controls.window, &selection.line),
-        _ => {}
+        ID_TREE => force_tree(controls, selection),
+        ID_CPUS => choose_cpus(controls, &selection),
+        id => {
+            let chosen = id
+                .checked_sub(ID_PRIORITY)
+                .and_then(|at| PRIORITIES.get(at));
+            if let (Some((class, name)), Some(target)) = (chosen, selection.targets.first()) {
+                let done = format!(
+                    "Mức ưu tiên của {} là {} tới khi app này đóng.",
+                    selection.name,
+                    name.to_lowercase()
+                );
+                show_change(tune::set_priority(target, *class), done);
+            }
+        }
     }
+}
+
+fn show_change(result: Result<(), Failure>, done: String) {
+    processes::set_note(Some(match result {
+        Ok(()) => done,
+        Err(failure) => change_error(failure).to_owned(),
+    }));
+}
+
+fn change_error(failure: Failure) -> &'static str {
+    match failure {
+        Failure::Refused(refusal) => reason(refusal),
+        Failure::Failed => "Windows không cho đổi với tiến trình này.",
+    }
+}
+
+fn choose_cpus(controls: Controls, selection: &Selection) {
+    let Some(target) = selection.targets.first() else {
+        return;
+    };
+    match tune::affinity(target) {
+        Ok((allowed, system)) => {
+            let chosen = dialogs::choose_cpus(controls.window, &selection.name, allowed, system);
+            if let Some(mask) = chosen {
+                let done = format!(
+                    "{} chỉ chạy trên {} luồng CPU tới khi đóng.",
+                    selection.name,
+                    mask.count_ones()
+                );
+                show_change(tune::set_affinity(target, mask), done);
+            }
+        }
+        Err(failure) => processes::set_note(Some(change_error(failure).to_owned())),
+    }
+}
+
+/// Buộc đóng tiến trình đang chọn cùng mọi tiến trình do nó mở, sau khi kể đủ tên.
+fn force_tree(controls: Controls, selection: Selection) {
+    let targets = process_details::tree();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for target in &targets {
+        *counts.entry(&target.name).or_default() += 1;
+    }
+    let names: Vec<String> = counts
+        .into_iter()
+        .map(|(name, count)| match count {
+            1 => name.to_owned(),
+            count => format!("{name} ({count})"),
+        })
+        .collect();
+    let why = format!("Các tiến trình sẽ bị đóng: {}. ", names.join(", "));
+    let name = format!("cả cây của {}", selection.name);
+    let selection = Selection {
+        name,
+        targets,
+        ..selection
+    };
+    force(controls, selection, &why);
 }
 
 fn open_folder(controls: Controls, path: Option<Arc<str>>) {

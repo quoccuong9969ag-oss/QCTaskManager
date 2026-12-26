@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
 use windows::Win32::Foundation::STATUS_INFO_LENGTH_MISMATCH;
+use windows::Win32::System::WindowsProgramming::SYSTEM_THREAD_INFORMATION;
 use windows::core::Error;
 
 use crate::model::{Key, Process, Snapshot};
@@ -60,7 +61,11 @@ struct Entry {
     other: i64,
 }
 
+const WAITING: u32 = 5;
+const SUSPENDED: u32 = 5;
+
 const _: () = {
+    assert!(size_of::<SYSTEM_THREAD_INFORMATION>() == 80);
     assert!(size_of::<Entry>() == 256);
     assert!(offset_of!(Entry, private) == 8);
     assert!(offset_of!(Entry, created) == 32);
@@ -168,6 +173,7 @@ fn parse(
                 commit: entry.commit as u64,
                 read: entry.read as u64,
                 written: entry.written as u64,
+                is_suspended: is_suspended(buffer, length, offset, entry.threads),
             });
         }
         if entry.next == 0 {
@@ -175,6 +181,31 @@ fn parse(
         }
         offset += entry.next as usize;
     }
+}
+
+/// Danh sách luồng nằm ngay sau mỗi tiến trình. Trạng thái 5 là đang chờ, lý do 5 là bị tạm dừng
+/// (`KWAIT_REASON::Suspended`); Windows ghi hai số này trong tài liệu của SYSTEM_THREAD_INFORMATION.
+fn is_suspended(buffer: &[u64], length: usize, process: usize, threads: u32) -> bool {
+    const SIZE: usize = size_of::<SYSTEM_THREAD_INFORMATION>();
+    let threads = threads as usize;
+    let start = process + size_of::<Entry>();
+    let fits = threads
+        .checked_mul(SIZE)
+        .and_then(|bytes| bytes.checked_add(start))
+        .is_some_and(|end| end <= length);
+    threads > 0
+        && fits
+        && (0..threads).all(|index| {
+            let place = start + index * SIZE;
+            // SAFETY: vừa kiểm tra cả danh sách nằm trong vùng nhớ; mọi trường đều là số.
+            let thread = unsafe {
+                let base = buffer.as_ptr().cast::<u8>();
+                base.add(place)
+                    .cast::<SYSTEM_THREAD_INFORMATION>()
+                    .read_unaligned()
+            };
+            thread.ThreadState == WAITING && thread.WaitReason == SUSPENDED
+        })
 }
 
 /// Tên nằm trong chính vùng nhớ đã đọc, bắt đầu ở byte `start`.
@@ -222,6 +253,30 @@ mod tests {
         assert!(list.iter().all(|p| p.key.pid != 0));
         assert!(list.iter().any(|p| p.key.pid == std::process::id()));
         assert!(list.iter().any(|p| &*p.name == "System" && p.key.pid == 4));
+    }
+
+    #[test]
+    fn nhan_ra_tien_trinh_bi_tam_dung() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_SUSPENDED: u32 = 4;
+        let start = |flags| {
+            std::process::Command::new("ping")
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .creation_flags(flags)
+                .spawn()
+                .unwrap()
+        };
+        let mut children = [start(CREATE_SUSPENDED), start(0)];
+        std::thread::sleep(Duration::from_secs(1));
+        let list = Reader::new().read().unwrap().processes;
+        let states = children.each_mut().map(|child| {
+            let found = list.iter().find(|p| p.key.pid == child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+            found.map(|process| process.is_suspended)
+        });
+        assert_eq!(states, [Some(true), Some(false)]);
     }
 
     #[test]
