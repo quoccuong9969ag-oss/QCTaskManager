@@ -472,7 +472,7 @@ pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
         } else {
             settings.view
         };
-        // Luồng đọc chạy trong lúc dựng cửa sổ, để danh sách thường đã có ngay từ lần vẽ đầu.
+        // Luồng đọc báo có số liệu qua cửa sổ này, 0 là chưa có cửa sổ.
         let target = Arc::new(AtomicIsize::new(0));
         let notify = |message| {
             let target = target.clone();
@@ -484,15 +484,12 @@ pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
                 }
             }
         };
-        let worker = Worker::start(SPEEDS[DEFAULT_SPEED].1, first, extras, notify(WM_TICK))?;
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hIcon: app_icon(instance, SM_CXICON),
-            hIconSm: app_icon(instance, SM_CXSMICON),
             // Theo tài liệu của WNDCLASSEXW: màu hệ thống phải cộng thêm 1.
             hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as usize as *mut _),
             lpszClassName: CLASS_NAME,
@@ -529,6 +526,13 @@ pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
         // và việc này lâu hơn cả phần dựng và vẽ danh sách.
         let _ = ShowWindow(window, SW_SHOWNA);
         timing::mark("Hiện khung");
+        // Chạy trong lúc dựng phần bên trong, để danh sách thường đã có ngay từ lần vẽ đầu. Chạy sớm hơn
+        // thì ở lần mở đầu sau khi bật máy, hai bên tranh nhau đọc ổ đĩa và cửa sổ hiện chậm.
+        let worker = Worker::start(SPEEDS[DEFAULT_SPEED].1, first, extras, notify(WM_TICK))?;
+        for (kind, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+            let icon = app_icon(instance, metric).0 as isize;
+            send(window, WM_SETICON, kind as usize, icon);
+        }
         let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES,

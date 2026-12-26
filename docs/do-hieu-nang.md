@@ -159,3 +159,100 @@ Máy đã bật 14 phút. Số lượt: 2, mỗi lần đo CPU 5 giây. Số đ�
 | File exe (MB) | 1.29 | 0.97 |
 
 QCTaskManager thắng 15 chỉ số, thua 0.
+
+## Máy đích, giai đoạn 9
+
+### Lần mở đầu tiên sau khi bật máy
+
+- **Thua:** thời gian hiện cửa sổ, 157 ms so với 92 ms, mỗi app một lần. Mục B3 không bắt buộc chỉ số này, nhưng chủ dự án yêu cầu tốc độ mở phải thắng.
+- **Thắng:** danh sách có dữ liệu, 259 ms so với 606 ms.
+- **Cách đo chưa công bằng:** script luôn mở QCTaskManager trước. Trên máy ảo, sau khi xóa bộ nhớ đệm file, app nào mở trước cũng chậm hơn nhiều lần app mở ngay sau đó. Script mới đo hai lượt bật máy, mỗi lượt một app được mở trước.
+- **App đã sửa sau lần đo này:** luồng đọc số liệu và biểu tượng chỉ nạp sau khi cửa sổ đã hiện.
+
+Kết quả đo 26/12/2026 16:16 (chỉ tốc độ mở)
+Windows build 19044, 2 nhân, 4 luồng, RAM 7.9 GB, 124 tiến trình
+Máy đã bật 1 phút. Số lượt: 2, mỗi lần đo CPU 60 giây. Số đầu là số giữa, trong ngoặc là từng lượt.
+
+| Chỉ số | Task Manager | QCTaskManager 1.0.0 |
+|---|---|---|
+| Lần đầu sau khi bật máy: hiện cửa sổ (ms) | 92 (92) | 157 (157) |
+| Lần đầu sau khi bật máy: danh sách có dữ liệu (ms) | 606 (606) | 259 (259) |
+| Lần đầu sau khi bật máy: danh sách có dữ liệu, sớm nhất có thể (ms) | 92 (92) | 157 (157) |
+| Lần đầu sau khi bật máy: riêng một lần dò khi đã mở xong (ms) | 124 (124) | Chưa có |
+| Mở lại: hiện cửa sổ (ms) | 51 (50; 51) | 34 (33; 34) |
+| Mở lại: danh sách có dữ liệu (ms) | 443 (441; 443) | 118 (118; 110) |
+| Mở lại: danh sách có dữ liệu, sớm nhất có thể (ms) | 51 (50; 51) | 35 (35; 35) |
+| Mở lại: riêng một lần dò khi đã mở xong (ms) | 115 (115; 114) | Chưa có |
+| File exe (MB) | 1.29 | 1.15 |
+
+QCTaskManager thắng 3 chỉ số, thua 1: Lần đầu sau khi bật máy: hiện cửa sổ (ms).
+
+### Lần mở đầu tiên, sau khi sửa app và cách đo
+
+Đo trên bản phát hành 1.0.0. Thắng 6, thua 0. Khi mở trước, cửa sổ hiện sau 99 ms so với 213 ms, danh sách có dữ liệu sau 203 ms so với 885 ms. Mỗi app chỉ có một lần cho mỗi vị trí.
+
+Kết quả đo 26/12/2026 17:08 (chỉ tốc độ mở)
+Windows build 19044, 2 nhân, 4 luồng, RAM 7.9 GB, 129 tiến trình
+Máy đã bật 1 phút. Số lượt: 2 lần bật máy, mỗi lần mở lại 2 lượt. Số đầu là số giữa, trong ngoặc là từng lượt.
+
+| Chỉ số | Task Manager | QCTaskManager 1.0.0 |
+|---|---|---|
+| Lần đầu sau khi bật máy, mở trước: hiện cửa sổ (ms) | 213 (213) | 99 (99) |
+| Lần đầu sau khi bật máy, mở trước: danh sách có dữ liệu (ms) | 885 (885) | 203 (203) |
+| Lần đầu sau khi bật máy, mở trước: danh sách có dữ liệu, sớm nhất có thể (ms) | 213 (213) | 99 (99) |
+| Lần đầu sau khi bật máy, mở sau: hiện cửa sổ (ms) | 148 (148) | 45 (45) |
+| Lần đầu sau khi bật máy, mở sau: danh sách có dữ liệu (ms) | 697 (697) | 160 (160) |
+| Lần đầu sau khi bật máy, mở sau: danh sách có dữ liệu, sớm nhất có thể (ms) | 148 (148) | 47 (47) |
+| Lần đầu sau khi bật máy, mở sau: riêng một lần dò khi đã mở xong (ms) | 119 (119) | Chưa có |
+| Mở lại: hiện cửa sổ (ms) | 51 (49; 51; 52; 49) | 31 (31; 35; 31; 31) |
+| Mở lại: danh sách có dữ liệu (ms) | 473 (531; 473; 458; 462) | 106 (106; 113; 105; 103) |
+| Mở lại: danh sách có dữ liệu, sớm nhất có thể (ms) | 51 (49; 51; 52; 49) | 33 (33; 37; 32; 33) |
+| Mở lại: riêng một lần dò khi đã mở xong (ms) | 119 (119; 117; 118; 120) | Chưa có |
+| Lần đầu sau khi bật máy, mở trước: riêng một lần dò khi đã mở xong (ms) | 119 (119) | Chưa có |
+| File exe (MB) | 1.29 | 1.15 |
+
+QCTaskManager thắng 6 chỉ số, thua 0.
+
+### Các chỉ số khi máy đang dùng
+
+Thắng 15, thua 0. Bản đo ngắn: 2 lượt, mỗi lần đo CPU 5 giây.
+
+Kết quả đo 26/12/2026 16:21
+Windows build 19044, 2 nhân, 4 luồng, RAM 7.9 GB, 125 tiến trình
+Máy đã bật 6 phút. Số lượt: 2, mỗi lần đo CPU 5 giây. Số đầu là số giữa, trong ngoặc là từng lượt.
+
+| Chỉ số | Task Manager | QCTaskManager 1.0.0 |
+|---|---|---|
+| Mở lại: hiện cửa sổ (ms) | 55 (52; 55) | 34 (34; 33) |
+| Mở lại: danh sách có dữ liệu (ms) | 462 (462; 418) | 119 (119; 104) |
+| Mở lại: danh sách có dữ liệu, sớm nhất có thể (ms) | 55 (52; 55) | 35 (35; 34) |
+| Mở lại: riêng một lần dò khi đã mở xong (ms) | 118 (116; 118) | Chưa có |
+| CPU, tab Tiến trình (% toàn máy) | 0.562 (0.562; 0.301) | 0.119 (0.119; 0.101) |
+| CPU theo GetProcessTimes, tab Tiến trình (%) | 0.39 (0.39; 0.078) | 0 (0; 0) |
+| RAM riêng, tab Tiến trình (MB) | 18.41 (16.05; 18.41) | 6.35 (6.35; 6.3) |
+| CPU, tab Hiệu năng (% toàn máy) | 0.5 (0.5; 0.479) | 0.248 (0.248; 0.246) |
+| CPU theo GetProcessTimes, tab Hiệu năng (%) | 0.391 (0.391; 0.389) | 0 (0; 0) |
+| RAM riêng, tab Hiệu năng (MB) | 18.38 (16.42; 18.38) | 6.56 (6.56; 6.46) |
+| CPU, tab Người dùng (% toàn máy) | 0.139 (0.139; 0.135) | 0.071 (0.069; 0.071) |
+| CPU theo GetProcessTimes, tab Người dùng (%) | 0 (0; 0) | 0 (0; 0) |
+| RAM riêng, tab Người dùng (MB) | 18.51 (16.57; 18.51) | 7.2 (7.2; 7.15) |
+| CPU, tab Chi tiết (% toàn máy) | 0.423 (0.271; 0.423) | 0.116 (0.109; 0.116) |
+| CPU theo GetProcessTimes, tab Chi tiết (%) | 0.156 (0; 0.156) | 0 (0; 0) |
+| RAM riêng, tab Chi tiết (MB) | 19.82 (17.1; 19.82) | 7.38 (7.38; 5.19) |
+| CPU, tab Dịch vụ (% toàn máy) | 0.206 (0.206; 0.192) | 0.127 (0.127; 0.119) |
+| CPU theo GetProcessTimes, tab Dịch vụ (%) | 0 (0; 0) | 0 (0; 0) |
+| RAM riêng, tab Dịch vụ (MB) | 19.86 (17.26; 19.86) | 7.18 (7.18; 5.29) |
+| CPU, tab Khởi động (% toàn máy) | 0.218 (0.218; 0.187) | 0.053 (0.053; 0.047) |
+| CPU theo GetProcessTimes, tab Khởi động (%) | 0 (0; 0) | 0 (0; 0) |
+| RAM riêng, tab Khởi động (MB) | 19.89 (17.29; 19.89) | 7.15 (7.15; 7.1) |
+| CPU, khi thu nhỏ (% toàn máy) | 0.417 (0.417; 0.235) | 0 (0; 0) |
+| CPU theo GetProcessTimes, khi thu nhỏ (%) | 0.078 (0.078; 0) | 0 (0; 0) |
+| CPU, tab Vì sao chậm (% toàn máy) | Chưa có | 0.045 (0.045; 0.043) |
+| CPU theo GetProcessTimes, tab Vì sao chậm (%) | Chưa có | 0 (0; 0) |
+| RAM riêng, tab Vì sao chậm (MB) | Chưa có | 7.32 (7.32; 5.28) |
+| CPU, tab Tăng tốc (% toàn máy) | Chưa có | 0.063 (0.063; 0.042) |
+| CPU theo GetProcessTimes, tab Tăng tốc (%) | Chưa có | 0 (0; 0) |
+| RAM riêng, tab Tăng tốc (MB) | Chưa có | 7.52 (7.52; 5.28) |
+| File exe (MB) | 1.29 | 1.15 |
+
+QCTaskManager thắng 15 chỉ số, thua 0.

@@ -1,7 +1,9 @@
 ﻿# So QCTaskManager với Task Manager theo mục B3 của PLAN.md: thời gian mở, RAM riêng, CPU.
 # Chạy bằng quyền quản trị. Chỉ đọc số liệu; chỉ mở và đóng hai app cần đo.
 #   -Nhanh    đo ngắn, chỉ để thử script trên máy ảo GitHub. Không dùng để kết luận.
-#   -LanDau   chỉ đo tốc độ mở: một lần đầu ngay sau khi khởi động lại máy, rồi 5 lần mở lại.
+#   -LanDau   chỉ đo tốc độ mở: một lần đầu ngay sau khi khởi động lại máy, rồi vài lần mở lại.
+#             Chạy hai lần, mỗi lần sau một lượt khởi động lại. App mở trước phải chờ Windows đọc những
+#             file mà app mở sau dùng lại, nên mỗi lần một app được mở trước, rồi so hai số mở trước.
 #   -ChiMo    chỉ đo tốc độ mở lại, nhiều lượt, và thời gian từng khâu lúc mở của QCTaskManager.
 param(
     [string]$Exe = "",
@@ -29,7 +31,9 @@ if (-not $Out) { $Out = "$here\ket-qua-do$(if ($LanDau) { '-lan-dau' } elseif ($
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) { throw "Phải chạy bằng quyền quản trị" }
 $redirect = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe"
-if ((Test-Path $redirect) -and (Get-Item $redirect).GetValue("Debugger")) { throw "Task Manager đang bị app khác thay thế, không đo được" }
+$debugger = if (Test-Path $redirect) { (Get-Item $redirect).GetValue("Debugger") }
+if ($debugger -like "*QCTaskManager.exe*") { throw "QCTaskManager đang thay Task Manager nên không so được. Mở QCTaskManager, bỏ chọn Tùy chọn > Thay Task Manager của Windows, đóng app rồi chạy lại" }
+if ($debugger) { throw "Task Manager đang bị app khác thay thế, không đo được" }
 $taskmgr = "$env:SystemRoot\System32\taskmgr.exe"
 if ((Get-Item $taskmgr).VersionInfo.CompanyName -ne "Microsoft Corporation") { throw "taskmgr.exe không phải bản của Microsoft" }
 if (Get-Process taskmgr, qctaskmanager -ErrorAction SilentlyContinue) { throw "Hãy đóng Task Manager và QCTaskManager rồi chạy lại" }
@@ -176,7 +180,7 @@ $tabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Người dùng", -3), 
 $startupTab = @("Khởi động", 3)
 
 # Các tab đã làm trong QCTaskManager, theo thứ tự hiện.
-$ownTabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Khởi động", 2), @("Người dùng", 3), @("Chi tiết", 4), @("Dịch vụ", 5), @("Vì sao chậm", 6))
+$ownTabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Khởi động", 2), @("Người dùng", 3), @("Chi tiết", 4), @("Dịch vụ", 5), @("Vì sao chậm", 6), @("Tăng tốc", 7))
 
 # Đang ở chế độ "Ít chi tiết hơn" thì không có tab: bấm nút mở rộng. Task Manager nhớ chế độ này khi đóng.
 function Expand-Taskmgr($Window) {
@@ -259,13 +263,36 @@ function Test-Load($Name, $Path, $Tabs) {
     } finally { Close-App $opened.Process }
 }
 
+# App có thể đang nhớ tab khác hoặc chế độ Ít chi tiết hơn. Cả hai app phải mở ở tab Tiến trình, nên đặt
+# tạm cài đặt của chính QCTaskManager rồi trả lại sau khi đo.
+$memory = "HKCU:\Software\QCTaskManager"
+$kept = @{}
+foreach ($name in "Tab", "TabKhiMo", "ItChiTiet") { $kept[$name] = if (Test-Path $memory) { (Get-Item $memory).GetValue($name) } }
+function Restore-Settings {
+    foreach ($name in $kept.Keys) {
+        if ($null -ne $kept[$name]) { Set-ItemProperty $memory -Name $name -Value $kept[$name] -Type DWord }
+        elseif (Test-Path $memory) { Remove-ItemProperty $memory -Name $name -ErrorAction SilentlyContinue }
+    }
+}
+if (Test-Path $memory) { foreach ($name in $kept.Keys) { Set-ItemProperty $memory -Name $name -Value 0 -Type DWord } }
+
+$firstFile = "$here\ket-qua-luot-1.csv"
 $own = "QCTaskManager $((Get-Item $Exe).VersionInfo.FileVersion)"
 $upMinutes = ((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalMinutes
+try {
 if ($LanDau) {
     if ($upMinutes -gt 15 -and -not $Nhanh) { throw "Máy đã bật $([math]::Round($upMinutes)) phút. Hãy chọn Start > Power > Restart (không phải Shut down), rồi chạy lại file này ngay" }
-    Write-Host "Đang đo tốc độ mở, dưới 3 phút. Đừng dùng máy trong lúc này."
-    Test-Open $own $Exe "Lần đầu sau khi bật máy"
-    Test-Open "Task Manager" $taskmgr "Lần đầu sau khi bật máy"
+    $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString("yyyyMMddHHmmss")
+    $first = @(if (Test-Path $firstFile) { Import-Csv $firstFile -Encoding UTF8 })
+    # Số của lượt trước chỉ dùng được khi đo cùng một bản app.
+    if ($first.Count -and $first[0].Exe -ne (Get-FileHash $Exe).Hash) { $first = @() }
+    if ($first.Count -and $first[0].Boot -eq $boot -and -not $Nhanh) { throw "Lượt 1 đã đo xong. Hãy chọn Start > Power > Restart, rồi chạy lại file này để đo lượt 2" }
+    foreach ($sample in $first) { Add-Sample $sample.App $sample.What $(if ($sample.Value) { [double]$sample.Value }) }
+    Write-Host "Đang đo tốc độ mở lượt $(if ($first.Count) { 2 } else { 1 })/2, khoảng 1 phút. Đừng dùng máy trong lúc này."
+    $order = @(@($own, $Exe), @("Task Manager", $taskmgr))
+    if ($first.Count) { [array]::Reverse($order) }
+    Test-Open $order[0][0] $order[0][1] "Lần đầu sau khi bật máy, mở trước"
+    Test-Open $order[1][0] $order[1][1] "Lần đầu sau khi bật máy, mở sau"
 } else {
     # Mở một lần không tính, để cả hai app đều ở tình trạng "mở lại" và Task Manager về tab Tiến trình.
     $warm = Open-App $taskmgr
@@ -288,6 +315,14 @@ foreach ($run in 1..$Runs) {
     Test-Load "Task Manager" $taskmgr $tabs
     Test-Load $own $Exe $ownTabs
 }
+} finally { Restore-Settings }
+if ($LanDau -and -not $first.Count) {
+    $hash = (Get-FileHash $Exe).Hash
+    $samples | Select-Object App, What, Value, @{ n = "Boot"; e = { $boot } }, @{ n = "Exe"; e = { $hash } } | Export-Csv $firstFile -NoTypeInformation -Encoding UTF8
+    Write-Host "`nXONG LƯỢT 1. Hãy chọn Start > Power > Restart, rồi chạy lại file này để đo lượt 2."
+    return
+}
+if ($LanDau) { Remove-Item $firstFile }
 
 function Median($Values) {
     $sorted = @($Values | Sort-Object)
@@ -308,7 +343,7 @@ $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $report = @(
     "Kết quả đo $(Get-Date -Format 'dd/MM/yyyy HH:mm')$(if ($Nhanh) { ' (đo nhanh, không dùng để kết luận)' })$(if ($LanDau -or $ChiMo) { ' (chỉ tốc độ mở)' })",
     "Windows build $($os.BuildNumber), $($cpu.NumberOfCores) nhân, $([Environment]::ProcessorCount) luồng, RAM $([math]::Round($os.TotalVisibleMemorySize / 1MB, 1)) GB, $((Get-Process).Count) tiến trình",
-    "Máy đã bật $([math]::Round(((Get-Date) - $os.LastBootUpTime).TotalMinutes)) phút. Số lượt: $Runs, mỗi lần đo CPU $CpuSeconds giây. Số đầu là số giữa, trong ngoặc là từng lượt.",
+    "Máy đã bật $([math]::Round(((Get-Date) - $os.LastBootUpTime).TotalMinutes)) phút. Số lượt: $(if ($LanDau) { "2 lần bật máy, mỗi lần mở lại $Runs lượt" } else { "$Runs, mỗi lần đo CPU $CpuSeconds giây" }). Số đầu là số giữa, trong ngoặc là từng lượt.",
     "",
     "| Chỉ số | Task Manager | $own |", "|---|---|---|"
 )

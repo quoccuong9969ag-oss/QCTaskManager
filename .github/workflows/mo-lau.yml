@@ -1,0 +1,22 @@
+name: Để mở 2 giờ
+# Lâu nên chỉ chạy khi bấm tay hoặc khi sửa chính bài thử này.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/workflows/mo-lau.yml", "scripts/thu-mo-lau.ps1"]
+
+permissions:
+  contents: read
+
+jobs:
+  mo-lau:
+    runs-on: windows-2022
+    timeout-minutes: 160
+    env:
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --locked --release --target $env:TARGET
+      - name: Để mở 2 giờ
+        shell: powershell
+        run: ./scripts/thu-mo-lau.ps1
