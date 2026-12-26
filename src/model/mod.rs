@@ -9,6 +9,7 @@ pub mod performance;
 pub mod rules;
 pub mod text;
 pub mod tree;
+pub mod tweak;
 
 use std::collections::HashMap;
 use std::sync::Arc;

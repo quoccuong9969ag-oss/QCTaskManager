@@ -17,6 +17,8 @@ pub type Size = (i32, i32);
 pub struct Settings {
     /// Tab ở chế độ đầy đủ.
     pub view: View,
+    /// Tab người dùng chọn để mở đầu tiên. `None` là tab dùng lần cuối.
+    pub start: Option<View>,
     pub extras: Extras,
     pub is_topmost: bool,
     pub size: Size,
@@ -28,6 +30,7 @@ impl Settings {
     pub const fn new() -> Self {
         Self {
             view: View::Processes,
+            start: None,
             extras: Extras {
                 is_compact: false,
                 network: false,
@@ -53,6 +56,9 @@ impl Settings {
         let is_on = |name: &str| number(name) == Some(1);
         let view = number("Tab").and_then(|at| VIEWS.get(at as usize));
         settings.view = view.copied().unwrap_or(settings.view);
+        // 0 là tab dùng lần cuối, rồi tới các tab theo thứ tự.
+        let start = number("TabKhiMo").and_then(|at| (at as usize).checked_sub(1));
+        settings.start = start.and_then(|at| VIEWS.get(at)).copied();
         settings.extras = Extras {
             is_compact: is_on("ItChiTiet"),
             network: is_on("CotMang"),
@@ -84,6 +90,7 @@ impl Settings {
         let values = |settings: &Self| {
             [
                 ("Tab", settings.view as u32),
+                ("TabKhiMo", settings.start.map_or(0, |view| view as u32 + 1)),
                 ("ItChiTiet", settings.extras.is_compact.into()),
                 ("CotMang", settings.extras.network.into()),
                 ("CotCardDoHoa", settings.extras.gpu.into()),
@@ -139,6 +146,7 @@ mod tests {
         assert_eq!(Settings::read_from(&path), Settings::new());
         let changed = Settings {
             view: View::Services,
+            start: Some(View::Boost),
             extras: Extras {
                 is_compact: true,
                 network: true,
@@ -150,6 +158,12 @@ mod tests {
         };
         changed.save_to(&path, &Settings::new());
         assert_eq!(Settings::read_from(&path), changed);
+        let last = Settings {
+            start: None,
+            ..changed
+        };
+        last.save_to(&path, &changed);
+        assert_eq!(Settings::read_from(&path), last);
         let broken = Settings {
             size: (1, 60_000),
             ..changed

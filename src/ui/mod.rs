@@ -1,10 +1,12 @@
 //! Cửa sổ chính: thực đơn, thanh tab, ô tìm và dòng trạng thái.
 
 mod actions;
+mod boost;
 mod details;
 mod dialogs;
 mod draw;
 mod list;
+mod page;
 mod performance;
 mod process_details;
 mod processes;
@@ -75,6 +77,7 @@ const ID_USERS: usize = 109;
 const ID_SERVICES: usize = 110;
 const ID_MODE: usize = 111;
 const ID_SLOW: usize = 112;
+const ID_BOOST: usize = 113;
 const ID_EXIT: usize = 201;
 const ID_TOPMOST: usize = 202;
 const ID_REFRESH: usize = 203;
@@ -87,6 +90,9 @@ const ID_EXPLORER: usize = 208;
 /// Bốn mục về việc thay Task Manager, theo thứ tự của `replace::ITEMS`.
 const ID_REPLACE: usize = 230;
 const ID_REPLACE_END: usize = ID_REPLACE + replace::ITEMS.len();
+/// Tab dùng lần cuối, rồi tới các tab theo thứ tự.
+const ID_START: usize = 240;
+const ID_START_END: usize = ID_START + VIEWS.len() + 1;
 const ID_SPEED: usize = 210;
 const ID_NETWORK: usize = 220;
 const ID_GPU: usize = 221;
@@ -129,7 +135,7 @@ struct Controls {
 
 /// Tab là một danh sách, nên có ô tìm và nút ở góc.
 fn has_list(view: View) -> bool {
-    !matches!(view, View::Performance | View::Slow)
+    !matches!(view, View::Performance | View::Slow | View::Boost)
 }
 
 fn tab_name(view: View) -> &'static str {
@@ -141,6 +147,7 @@ fn tab_name(view: View) -> &'static str {
         View::Details => "Chi tiết",
         View::Services => "Dịch vụ",
         View::Slow => "Vì sao chậm",
+        View::Boost => "Tăng tốc",
     }
 }
 
@@ -202,7 +209,12 @@ fn selection() -> Option<Selection> {
     match view() {
         View::Processes => processes::selection(),
         View::Details => process_details::selection(),
-        View::Performance | View::Startup | View::Users | View::Services | View::Slow => None,
+        View::Performance
+        | View::Startup
+        | View::Users
+        | View::Services
+        | View::Slow
+        | View::Boost => None,
     }
 }
 
@@ -212,7 +224,9 @@ fn selected_place() -> POINT {
         View::Startup => table::selected_place(&startup::TABLE),
         View::Users => table::selected_place(&users::TABLE),
         View::Services => table::selected_place(&services::TABLE),
-        View::Processes | View::Performance | View::Slow => processes::selected_place(),
+        View::Processes | View::Performance | View::Slow | View::Boost => {
+            processes::selected_place()
+        }
     }
 }
 
@@ -236,6 +250,7 @@ fn create_body(window: HWND, view: View, dpi: i32) -> Result<HWND> {
         View::Processes => Err(Error::empty()), // Luôn có sẵn.
         View::Performance => performance::create(window, ID_PERFORMANCE, dpi),
         View::Slow => slow::create(window, ID_SLOW, dpi),
+        View::Boost => boost::create(window, ID_BOOST, dpi),
         View::Details => {
             let list = list(w!("Chi tiết"), ID_DETAILS)?;
             process_details::start(list, dpi);
@@ -266,7 +281,7 @@ fn rebuild(view: View) {
         View::Startup => table::arrange(&startup::TABLE),
         View::Users => table::arrange(&users::TABLE),
         View::Services => table::arrange(&services::TABLE),
-        View::Processes | View::Performance | View::Slow => {}
+        View::Processes | View::Performance | View::Slow | View::Boost => {}
     }
 }
 
@@ -304,8 +319,11 @@ fn show_tab(wanted: View) {
             let _ = SetFocus(Some(body(controls, wanted)));
         }
     }
-    if wanted == View::Performance {
-        performance::focus();
+    match wanted {
+        View::Performance => performance::focus(),
+        View::Slow => slow::refresh_risk(),
+        View::Boost => boost::refresh(),
+        _ => {}
     }
     // Vẽ lại những gì đã đổi trong lúc tab này bị giấu.
     processes::on_activate();
@@ -446,6 +464,7 @@ pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
             true => Settings::new(),
             false => Settings::read(),
         };
+        settings.view = settings.start.unwrap_or(settings.view);
         SETTINGS.set((settings, settings));
         let extras = active_extras();
         let first = if extras.is_compact {
@@ -558,6 +577,9 @@ pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
         finish_timing(window);
         let shown = processes::controls().unwrap_or(controls);
         let _ = SetFocus(Some(body(shown, view())));
+        if !timing::is_on() {
+            replace::check_returned(controls);
+        }
         message_loop(controls)?;
     }
     if let (Some(path), Some(report)) = (timing, timing::take()) {
@@ -678,6 +700,14 @@ fn create_menu() -> Result<HMENU> {
         if settings().is_topmost {
             CheckMenuItem(options, ID_TOPMOST as u32, MF_CHECKED.0);
         }
+        let start = CreatePopupMenu()?;
+        add(start, ID_START, w!("Tab &dùng lần cuối"))?;
+        for (index, view) in VIEWS.into_iter().enumerate() {
+            let name = HSTRING::from(tab_name(view));
+            add(start, ID_START + 1 + index, PCWSTR(name.as_ptr()))?;
+        }
+        check_start(start);
+        AppendMenuW(options, MF_POPUP, start.0 as usize, w!("Tab khi &mở app"))?;
         AppendMenuW(options, MF_SEPARATOR, 0, None)?;
         for (index, text) in replace::ITEMS.into_iter().enumerate() {
             add(options, ID_REPLACE + index, text)?;
@@ -702,6 +732,13 @@ fn create_menu() -> Result<HMENU> {
         AppendMenuW(bar, MF_POPUP, view.0 as usize, w!("&Xem"))?;
         Ok(bar)
     }
+}
+
+fn check_start(menu: HMENU) {
+    let index = settings().start.map_or(0, |view| view as usize + 1);
+    let [first, last, chosen] = [ID_START, ID_START_END - 1, ID_START + index].map(|id| id as u32);
+    // SAFETY: thực đơn còn sống; các mã nằm trong nhóm này.
+    let _ = unsafe { CheckMenuRadioItem(menu, first, last, chosen, MF_BYCOMMAND.0) };
 }
 
 fn check_speed(menu: HMENU, index: usize) {
@@ -849,7 +886,12 @@ fn layout(controls: Controls) {
             let _ = MoveWindow(control, x, y, width, height, true);
         };
         let top = if is_compact { 0 } else { tab + margin / 2 };
-        place(controls.tab, 0, margin / 2, search_left - margin, tab);
+        // Tab không có ô tìm thì đường kẻ dưới hàng tab chạy hết cửa sổ.
+        let tab_width = match has_list(view()) {
+            true => search_left - margin,
+            false => width,
+        };
+        place(controls.tab, 0, margin / 2, tab_width, tab);
         place(controls.search, search_left, margin / 4, search, line);
         place(body(controls, view()), 0, top, width, bottom - top);
         let button_left = (width - button - margin).max(0);
@@ -938,6 +980,12 @@ fn command(window: HWND, id: usize) {
                 if let Some(controls) = processes::controls() {
                     replace::choose(controls, id - ID_REPLACE);
                 }
+            }
+            ID_START..ID_START_END => {
+                let start = VIEWS.get((id - ID_START).wrapping_sub(1)).copied();
+                change_settings(|settings| settings.start = start);
+                check_start(MENU.get());
+                save_settings(window);
             }
             ID_REFRESH => processes::refresh(),
             ID_OPEN_ALL => processes::open_all(true),
@@ -1071,6 +1119,7 @@ extern "system" fn window_proc(
                 table::apply_dpi(&services::TABLE, dpi);
                 performance::apply_dpi(dpi);
                 slow::apply_dpi(dpi);
+                boost::apply_dpi(dpi);
                 let _ = SetWindowPos(
                     window,
                     None,
