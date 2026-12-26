@@ -185,6 +185,11 @@ fn footer(report: Option<&Report>) -> String {
 }
 
 fn arrange() {
+    arrange_at(|now| now);
+}
+
+/// Sắp lại trang và cuộn tới chỗ mới tính từ chỗ đang cuộn.
+fn arrange_at(place: impl Fn(i32) -> i32) {
     let Some((window, dpi, normal, big, shown, report, risk, scrolled, all)) = with(|pane| {
         (
             pane.window,
@@ -194,7 +199,7 @@ fn arrange() {
             (pane.heading, pane.blocks, pane.risk, pane.undo, pane.footer),
             pane.report.clone(),
             pane.risk_text.clone(),
-            pane.scrolled,
+            (pane.scrolled, place(pane.scrolled)),
             controls(pane),
         )
     }) else {
@@ -228,9 +233,10 @@ fn arrange() {
         layout.space(PADDING);
     }
     layout.text(footer_label, footer(report), normal, width);
-    let scrolled = layout.clamp(scrolled);
+    let before = scrolled.0;
+    let scrolled = layout.clamp(scrolled.1);
     with(|pane| pane.scrolled = scrolled);
-    layout.apply(all.0.into_iter().chain(all.1), scrolled);
+    layout.apply(all.0.into_iter().chain(all.1), before, scrolled);
 }
 
 extern "system" fn pane_proc(
@@ -258,7 +264,6 @@ extern "system" fn pane_proc(
     }
     let dpi = with(|pane| pane.dpi).unwrap_or(super::BASE_DPI);
     page::handle(window, message, wparam, lparam, dpi, |place| {
-        with(|pane| pane.scrolled = place(pane.scrolled));
-        arrange();
+        arrange_at(place);
     })
 }

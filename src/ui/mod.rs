@@ -90,6 +90,9 @@ const ID_EXPLORER: usize = 208;
 /// Bốn mục về việc thay Task Manager, theo thứ tự của `replace::ITEMS`.
 const ID_REPLACE: usize = 230;
 const ID_REPLACE_END: usize = ID_REPLACE + replace::ITEMS.len();
+/// Tab dùng lần cuối, rồi tới các tab theo thứ tự.
+const ID_START: usize = 240;
+const ID_START_END: usize = ID_START + VIEWS.len() + 1;
 const ID_SPEED: usize = 210;
 const ID_NETWORK: usize = 220;
 const ID_GPU: usize = 221;
@@ -461,6 +464,7 @@ pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
             true => Settings::new(),
             false => Settings::read(),
         };
+        settings.view = settings.start.unwrap_or(settings.view);
         SETTINGS.set((settings, settings));
         let extras = active_extras();
         let first = if extras.is_compact {
@@ -696,6 +700,14 @@ fn create_menu() -> Result<HMENU> {
         if settings().is_topmost {
             CheckMenuItem(options, ID_TOPMOST as u32, MF_CHECKED.0);
         }
+        let start = CreatePopupMenu()?;
+        add(start, ID_START, w!("Tab &dùng lần cuối"))?;
+        for (index, view) in VIEWS.into_iter().enumerate() {
+            let name = HSTRING::from(tab_name(view));
+            add(start, ID_START + 1 + index, PCWSTR(name.as_ptr()))?;
+        }
+        check_start(start);
+        AppendMenuW(options, MF_POPUP, start.0 as usize, w!("Tab khi &mở app"))?;
         AppendMenuW(options, MF_SEPARATOR, 0, None)?;
         for (index, text) in replace::ITEMS.into_iter().enumerate() {
             add(options, ID_REPLACE + index, text)?;
@@ -720,6 +732,13 @@ fn create_menu() -> Result<HMENU> {
         AppendMenuW(bar, MF_POPUP, view.0 as usize, w!("&Xem"))?;
         Ok(bar)
     }
+}
+
+fn check_start(menu: HMENU) {
+    let index = settings().start.map_or(0, |view| view as usize + 1);
+    let [first, last, chosen] = [ID_START, ID_START_END - 1, ID_START + index].map(|id| id as u32);
+    // SAFETY: thực đơn còn sống; các mã nằm trong nhóm này.
+    let _ = unsafe { CheckMenuRadioItem(menu, first, last, chosen, MF_BYCOMMAND.0) };
 }
 
 fn check_speed(menu: HMENU, index: usize) {
@@ -867,7 +886,12 @@ fn layout(controls: Controls) {
             let _ = MoveWindow(control, x, y, width, height, true);
         };
         let top = if is_compact { 0 } else { tab + margin / 2 };
-        place(controls.tab, 0, margin / 2, search_left - margin, tab);
+        // Tab không có ô tìm thì đường kẻ dưới hàng tab chạy hết cửa sổ.
+        let tab_width = match has_list(view()) {
+            true => search_left - margin,
+            false => width,
+        };
+        place(controls.tab, 0, margin / 2, tab_width, tab);
         place(controls.search, search_left, margin / 4, search, line);
         place(body(controls, view()), 0, top, width, bottom - top);
         let button_left = (width - button - margin).max(0);
@@ -956,6 +980,12 @@ fn command(window: HWND, id: usize) {
                 if let Some(controls) = processes::controls() {
                     replace::choose(controls, id - ID_REPLACE);
                 }
+            }
+            ID_START..ID_START_END => {
+                let start = VIEWS.get((id - ID_START).wrapping_sub(1)).copied();
+                change_settings(|settings| settings.start = start);
+                check_start(MENU.get());
+                save_settings(window);
             }
             ID_REFRESH => processes::refresh(),
             ID_OPEN_ALL => processes::open_all(true),

@@ -232,6 +232,11 @@ const FOOTER: &str =
     "Các mục này chưa được đo trên máy của bạn, nên chưa biết giúp nhanh hơn bao nhiêu.";
 
 fn arrange() {
+    arrange_at(|now| now);
+}
+
+/// Sắp lại trang và cuộn tới chỗ mới tính từ chỗ đang cuộn.
+fn arrange_at(place: impl Fn(i32) -> i32) {
     let Some((window, dpi, normal, big, shown, states, needs_restart, scrolled, all)) =
         with(|pane| {
             (
@@ -248,7 +253,7 @@ fn arrange() {
                 ),
                 pane.states,
                 pane.needs_restart,
-                pane.scrolled,
+                (pane.scrolled, place(pane.scrolled)),
                 controls(pane),
             )
         })
@@ -295,9 +300,10 @@ fn arrange() {
     layout.left_button(undo_all, BUTTON_WIDTH);
     layout.space(PADDING);
     layout.text(footer, FOOTER.to_owned(), normal, width);
-    let scrolled = layout.clamp(scrolled);
+    let before = scrolled.0;
+    let scrolled = layout.clamp(scrolled.1);
     with(|pane| pane.scrolled = scrolled);
-    layout.apply(all.0.into_iter().chain(all.1), scrolled);
+    layout.apply(all.0.into_iter().chain(all.1), before, scrolled);
     for (button, is_enabled) in enabled {
         // SAFETY: các nút còn sống.
         let _ = unsafe { EnableWindow(button, is_enabled) };
@@ -431,7 +437,6 @@ extern "system" fn pane_proc(
     }
     let dpi = with(|pane| pane.dpi).unwrap_or(super::BASE_DPI);
     page::handle(window, message, wparam, lparam, dpi, |place| {
-        with(|pane| pane.scrolled = place(pane.scrolled));
-        arrange();
+        arrange_at(place);
     })
 }

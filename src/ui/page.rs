@@ -161,8 +161,26 @@ impl Layout {
         self.top + self.size(PADDING)
     }
 
-    /// Đặt chữ và chỗ, giấu các ô còn lại của `all`. Chỉ động vào ô có thay đổi, để không nhấp nháy.
-    pub fn apply(self, all: impl IntoIterator<Item = HWND>, scrolled: i32) {
+    /// Cuộn từ `before` tới `scrolled`, đặt chữ và chỗ, giấu các ô còn lại của `all`. Chỉ động vào ô
+    /// có thay đổi, để không nhấp nháy.
+    pub fn apply(self, all: impl IntoIterator<Item = HWND>, before: i32, scrolled: i32) {
+        if before != scrolled {
+            // Dời cả trang một lần. Dời từng ô thì ô sau chép nhầm hình của ô trước vừa dời tới.
+            // SAFETY: cửa sổ còn sống.
+            unsafe {
+                let flags = SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE;
+                ScrollWindowEx(
+                    self.window,
+                    0,
+                    before - scrolled,
+                    None,
+                    None,
+                    None,
+                    None,
+                    flags,
+                );
+            }
+        }
         for control in all {
             let shown = self.places.iter().find(|(shown, ..)| *shown == control);
             // SAFETY: các ô còn sống; chuỗi sống tới hết câu lệnh.
@@ -192,7 +210,9 @@ impl Layout {
                     now.bottom - now.top,
                 );
                 if wanted != old {
-                    let _ = MoveWindow(control, wanted.0, wanted.1, width, height, true);
+                    // Không chép hình ở chỗ cũ, vì ô khác có thể đã đè lên đó.
+                    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+                    let _ = SetWindowPos(control, None, wanted.0, wanted.1, width, height, flags);
                 }
                 let _ = ShowWindow(control, SW_SHOWNA);
             }
@@ -206,7 +226,12 @@ impl Layout {
             ..Default::default()
         };
         // SAFETY: cửa sổ còn sống; `info` đã khai báo đúng kích thước.
-        unsafe { SetScrollInfo(self.window, SB_VERT, &info, true) };
+        unsafe {
+            SetScrollInfo(self.window, SB_VERT, &info, true);
+            // Vẽ xong ngay, để lần cuộn sau không dời những phần chưa vẽ.
+            let flags = RDW_UPDATENOW | RDW_ALLCHILDREN;
+            let _ = RedrawWindow(Some(self.window), None, None, flags);
+        }
     }
 }
 
