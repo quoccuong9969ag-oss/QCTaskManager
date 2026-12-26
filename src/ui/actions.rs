@@ -23,6 +23,7 @@ use crate::act::close::{self, Outcome};
 use crate::act::tune::{self, Failure, PRIORITIES};
 use crate::act::{Refusal, check, explorer, run};
 use crate::read::worker::View;
+use crate::replace::{self, Action};
 use crate::win::{self, elevation};
 
 const ID_CLOSE: usize = 1;
@@ -108,6 +109,8 @@ pub enum Done {
     Run(Result<(), run::Failure>),
     /// Đổi app khởi động, dịch vụ hoặc phiên người dùng: câu báo xong hoặc câu báo lỗi.
     Change(Result<String, String>),
+    /// Bật, tắt, cập nhật hoặc gỡ phần thay Task Manager.
+    Replace(Action, Result<(), replace::Failure>),
     /// Mở lại app với quyền quản trị.
     Elevate(Result<(), run::Failure>),
 }
@@ -402,6 +405,10 @@ pub fn on_done(controls: Controls) {
                     }
                 }
                 processes::refresh();
+            }
+            Done::Replace(action, result) => {
+                set_busy(controls, false);
+                super::replace::finish(controls, action, result);
             }
             Done::Run(Ok(())) | Done::Run(Err(run::Failure::Cancelled)) => {}
             Done::Run(Err(run::Failure::Other(error))) => {

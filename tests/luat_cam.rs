@@ -28,6 +28,11 @@ const RULES: &[(&[&str], &[&str])] = &[
         ],
         &["src/act/", "src/replace/", "src/tweak/"],
     ),
+    (
+        &["remove_file", "remove_dir", "MoveFile", "DeleteFile"],
+        // `src/act/run.rs` chỉ xoá file tạm trong bài thử của nó.
+        &["src/replace/", "src/act/run.rs"],
+    ),
 ];
 
 fn check(path: &str, text: &str) -> Vec<String> {
@@ -66,4 +71,5 @@ fn bai_thu_nay_co_bat_loi() {
     assert_eq!(check("src/act/mod.rs", "RegSetValueExW").len(), 0);
     assert_eq!(check("src/read/mod.rs", "RegSetValueExW").len(), 1);
     assert_eq!(check("src/ui/mod.rs", "ControlService(x)").len(), 1);
+    assert_eq!(check("src/ui/mod.rs", "fs::remove_file(x)").len(), 1);
 }

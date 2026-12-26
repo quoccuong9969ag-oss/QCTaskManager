@@ -68,6 +68,9 @@ jobs:
         run: ./scripts/thu-vi-sao-cham.ps1
       - name: Thử đóng app và chạy lệnh
         run: ./scripts/thu-dong-app.ps1
+      - name: Thử thay Task Manager
+        shell: powershell
+        run: ./scripts/thu-thay-task-manager.ps1
       - name: Xuất số liệu
         run: |
           $app = Start-Process "target/$env:TARGET/release/qctaskmanager.exe" -ArgumentList "--xuat", "so-lieu.txt" -Wait -PassThru

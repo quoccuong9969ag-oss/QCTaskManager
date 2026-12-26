@@ -2,18 +2,21 @@
 
 use std::path::Path;
 
-use windows::Win32::Foundation::ERROR_CANCELLED;
+use windows::Win32::Foundation::{ERROR_CANCELLED, HANDLE};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
+use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::model::rules;
+use crate::win::handle::Handle;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -33,11 +36,31 @@ pub fn command(line: &str, as_admin: bool) -> Result<(), Failure> {
 
 /// Có thể chờ câu hỏi quyền quản trị nên không được gọi trên luồng giao diện.
 pub fn open(program: &str, arguments: &str, as_admin: bool) -> Result<(), Failure> {
+    execute(program, arguments, as_admin, Default::default()).map(|_| ())
+}
+
+/// Chạy với quyền quản trị rồi chờ xong. Trả về mã thoát.
+pub fn wait_as_admin(program: &str, arguments: &str) -> Result<u32, Failure> {
+    let process = execute(program, arguments, true, SEE_MASK_NOCLOSEPROCESS)?;
+    let mut code = u32::MAX;
+    if !process.is_invalid() {
+        let process = Handle::new(process);
+        // SAFETY: handle còn mở; `code` là biến cục bộ.
+        unsafe {
+            WaitForSingleObject(process.get(), INFINITE);
+            let _ = GetExitCodeProcess(process.get(), &mut code);
+        }
+    }
+    Ok(code)
+}
+
+/// Handle của chương trình, chỉ có khi `extra` gồm SEE_MASK_NOCLOSEPROCESS.
+fn execute(program: &str, arguments: &str, as_admin: bool, extra: u32) -> Result<HANDLE, Failure> {
     let (file, parameters) = (HSTRING::from(program), HSTRING::from(arguments));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // Luồng này không có vòng lặp thông điệp nên phải chờ việc mở xong hẳn.
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | extra,
         lpVerb: if as_admin {
             w!("runas")
         } else {
@@ -57,9 +80,11 @@ pub fn open(program: &str, arguments: &str, as_admin: bool) -> Result<(), Failur
         }
         result
     };
-    result.map_err(|error| match error.code() == ERROR_CANCELLED.to_hresult() {
-        true => Failure::Cancelled,
-        false => Failure::Other(error.message()),
+    result.map(|()| info.hProcess).map_err(|error| {
+        match error.code() == ERROR_CANCELLED.to_hresult() {
+            true => Failure::Cancelled,
+            false => Failure::Other(error.message()),
+        }
     })
 }
 

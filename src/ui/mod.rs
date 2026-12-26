@@ -8,6 +8,7 @@ mod list;
 mod performance;
 mod process_details;
 mod processes;
+mod replace;
 mod services;
 mod settings;
 mod slow;
@@ -37,6 +38,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
+
+pub use replace::uninstall;
 
 use processes::Selection;
 use settings::Settings;
@@ -81,6 +84,9 @@ const ID_CLOSE: usize = 105;
 const ID_RUN: usize = 206;
 const ID_ELEVATE: usize = 207;
 const ID_EXPLORER: usize = 208;
+/// Bốn mục về việc thay Task Manager, theo thứ tự của `replace::ITEMS`.
+const ID_REPLACE: usize = 230;
+const ID_REPLACE_END: usize = ID_REPLACE + replace::ITEMS.len();
 const ID_SPEED: usize = 210;
 const ID_NETWORK: usize = 220;
 const ID_GPU: usize = 221;
@@ -100,6 +106,8 @@ const WM_TICK: u32 = WM_APP + 1;
 const WM_DETAILS: u32 = WM_APP + 2;
 /// Việc đóng app, chạy lệnh... ở luồng riêng đã xong.
 const WM_ACTION: u32 = WM_APP + 3;
+/// Người dùng mở app lần nữa, nên đưa cửa sổ này lên.
+const WM_SHOW: u32 = WM_APP + 4;
 
 /// Tham số khi app tự mở lại với quyền quản trị: bản cũ sắp đóng nên không nhường cho nó.
 pub const REOPEN: &str = "--mo-lai";
@@ -425,16 +433,18 @@ pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
     // `window_proc` có đúng chữ ký mà Windows yêu cầu.
     unsafe {
         if !is_reopened && let Ok(window) = FindWindowW(CLASS_NAME, None) {
-            if IsIconic(window).as_bool() {
-                let _ = ShowWindow(window, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(window);
+            // Bản đang mở tự làm việc này: nó có thể có quyền quản trị, và Windows không cho bản này
+            // đổi cửa sổ của nó.
+            let mut pid = 0;
+            GetWindowThreadProcessId(window, Some(&mut pid));
+            let _ = AllowSetForegroundWindow(pid);
+            let _ = PostMessageW(Some(window), WM_SHOW, WPARAM(0), LPARAM(0));
             return Ok(());
         }
         // Đo tốc độ mở thì luôn đo ở tab Tiến trình.
-        let mut settings = match timing {
-            Some(_) => Settings::new(),
-            None => Settings::read(),
+        let mut settings = match timing::is_on() {
+            true => Settings::new(),
+            false => Settings::read(),
         };
         SETTINGS.set((settings, settings));
         let extras = active_extras();
@@ -494,6 +504,7 @@ pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
             Some(instance),
             None,
         )?;
+        let _ = ChangeWindowMessageFilterEx(window, WM_SHOW, MSGFLT_ALLOW, None);
         timing::mark("Tạo cửa sổ");
         // Hiện khung ngay rồi mới dựng bên trong. Chưa kích hoạt ở đây, vì lúc đó Windows nạp bộ gõ
         // và việc này lâu hơn cả phần dựng và vẽ danh sách.
@@ -568,9 +579,17 @@ fn finish_timing(window: HWND) {
 }
 
 pub fn show_error(text: &str) {
+    show_message(text, MB_ICONERROR);
+}
+
+fn show_info(text: &str) {
+    show_message(text, MB_ICONINFORMATION);
+}
+
+fn show_message(text: &str, icon: MESSAGEBOX_STYLE) {
     // SAFETY: chuỗi HSTRING sống tới hết câu lệnh.
     unsafe {
-        MessageBoxW(None, &HSTRING::from(text), TITLE, MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(text), TITLE, MB_OK | icon);
     }
 }
 
@@ -658,6 +677,10 @@ fn create_menu() -> Result<HMENU> {
         add(options, ID_TOPMOST, w!("&Luôn ở trên cùng"))?;
         if settings().is_topmost {
             CheckMenuItem(options, ID_TOPMOST as u32, MF_CHECKED.0);
+        }
+        AppendMenuW(options, MF_SEPARATOR, 0, None)?;
+        for (index, text) in replace::ITEMS.into_iter().enumerate() {
+            add(options, ID_REPLACE + index, text)?;
         }
         let speed = CreatePopupMenu()?;
         for (index, (text, _)) in SPEEDS.into_iter().enumerate() {
@@ -911,6 +934,11 @@ fn command(window: HWND, id: usize) {
                     open_tab(View::Slow);
                 }
             }
+            ID_REPLACE..ID_REPLACE_END => {
+                if let Some(controls) = processes::controls() {
+                    replace::choose(controls, id - ID_REPLACE);
+                }
+            }
             ID_REFRESH => processes::refresh(),
             ID_OPEN_ALL => processes::open_all(true),
             ID_CLOSE_ALL => processes::open_all(false),
@@ -949,6 +977,17 @@ extern "system" fn window_proc(
                     actions::on_done(controls);
                 }
                 LRESULT(0)
+            }
+            WM_SHOW => {
+                if IsIconic(window).as_bool() {
+                    let _ = ShowWindow(window, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(window);
+                LRESULT(0)
+            }
+            WM_INITMENUPOPUP => {
+                replace::update_menu(HMENU(wparam.0 as *mut _));
+                DefWindowProcW(window, message, wparam, lparam)
             }
             WM_CONTEXTMENU => {
                 match processes::controls() {
