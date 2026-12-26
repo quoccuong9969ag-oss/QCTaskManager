@@ -29,7 +29,9 @@ if (-not $Out) { $Out = "$here\ket-qua-do$(if ($LanDau) { '-lan-dau' } elseif ($
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) { throw "Phải chạy bằng quyền quản trị" }
 $redirect = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe"
-if ((Test-Path $redirect) -and (Get-Item $redirect).GetValue("Debugger")) { throw "Task Manager đang bị app khác thay thế, không đo được" }
+$debugger = if (Test-Path $redirect) { (Get-Item $redirect).GetValue("Debugger") }
+if ($debugger -like "*QCTaskManager.exe*") { throw "QCTaskManager đang thay Task Manager nên không so được. Mở QCTaskManager, bỏ chọn Tùy chọn > Thay Task Manager của Windows, đóng app rồi chạy lại" }
+if ($debugger) { throw "Task Manager đang bị app khác thay thế, không đo được" }
 $taskmgr = "$env:SystemRoot\System32\taskmgr.exe"
 if ((Get-Item $taskmgr).VersionInfo.CompanyName -ne "Microsoft Corporation") { throw "taskmgr.exe không phải bản của Microsoft" }
 if (Get-Process taskmgr, qctaskmanager -ErrorAction SilentlyContinue) { throw "Hãy đóng Task Manager và QCTaskManager rồi chạy lại" }
@@ -176,7 +178,7 @@ $tabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Người dùng", -3), 
 $startupTab = @("Khởi động", 3)
 
 # Các tab đã làm trong QCTaskManager, theo thứ tự hiện.
-$ownTabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Khởi động", 2), @("Người dùng", 3), @("Chi tiết", 4), @("Dịch vụ", 5), @("Vì sao chậm", 6))
+$ownTabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Khởi động", 2), @("Người dùng", 3), @("Chi tiết", 4), @("Dịch vụ", 5), @("Vì sao chậm", 6), @("Tăng tốc", 7))
 
 # Đang ở chế độ "Ít chi tiết hơn" thì không có tab: bấm nút mở rộng. Task Manager nhớ chế độ này khi đóng.
 function Expand-Taskmgr($Window) {
@@ -259,8 +261,22 @@ function Test-Load($Name, $Path, $Tabs) {
     } finally { Close-App $opened.Process }
 }
 
+# App có thể đang nhớ tab khác hoặc chế độ Ít chi tiết hơn. Cả hai app phải mở ở tab Tiến trình, nên đặt
+# tạm cài đặt của chính QCTaskManager rồi trả lại sau khi đo.
+$memory = "HKCU:\Software\QCTaskManager"
+$kept = @{}
+foreach ($name in "Tab", "TabKhiMo", "ItChiTiet") { $kept[$name] = if (Test-Path $memory) { (Get-Item $memory).GetValue($name) } }
+function Restore-Settings {
+    foreach ($name in $kept.Keys) {
+        if ($null -ne $kept[$name]) { Set-ItemProperty $memory -Name $name -Value $kept[$name] -Type DWord }
+        elseif (Test-Path $memory) { Remove-ItemProperty $memory -Name $name -ErrorAction SilentlyContinue }
+    }
+}
+if (Test-Path $memory) { foreach ($name in $kept.Keys) { Set-ItemProperty $memory -Name $name -Value 0 -Type DWord } }
+
 $own = "QCTaskManager $((Get-Item $Exe).VersionInfo.FileVersion)"
 $upMinutes = ((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalMinutes
+try {
 if ($LanDau) {
     if ($upMinutes -gt 15 -and -not $Nhanh) { throw "Máy đã bật $([math]::Round($upMinutes)) phút. Hãy chọn Start > Power > Restart (không phải Shut down), rồi chạy lại file này ngay" }
     Write-Host "Đang đo tốc độ mở, dưới 3 phút. Đừng dùng máy trong lúc này."
@@ -288,6 +304,7 @@ foreach ($run in 1..$Runs) {
     Test-Load "Task Manager" $taskmgr $tabs
     Test-Load $own $Exe $ownTabs
 }
+} finally { Restore-Settings }
 
 function Median($Values) {
     $sorted = @($Values | Sort-Object)

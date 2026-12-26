@@ -1,5 +1,9 @@
 # Thay đổi
 
+## 1.0.0
+- Bản chính thức đầu tiên, gồm mọi phần của các bản 0.x.
+- Bộ đo mới 5-do-cuoi.bat: đo lần mở đầu tiên sau khi bật máy rồi đo cả hai app, khoảng 5 phút. Bộ đo đặt tạm tab mở đầu của app về Tiến trình và trả lại sau khi đo.
+
 ## 0.9.0
 - Tab Tăng tốc với năm mục: nguồn hiệu năng cao, giảm hiệu ứng hình ảnh, tắt ghi hình game, tạm dừng Windows Update 7 hoặc 35 ngày, tắt bảo vệ nhân. Mỗi mục ghi rõ được gì, mất gì và trạng thái đọc từ Windows. Không mục nào bật sẵn.
 - App nhớ cài đặt cũ trước khi đổi. Nút Hoàn tác trả lại đúng như trước, kể cả khi trước đó Windows chưa có cài đặt đó. Nơi khác đã đổi tiếp thì app hỏi, không tự trả lại.
