@@ -37,6 +37,7 @@ fn mark(on: bool) -> [u8; 12] {
 mod tests {
     use super::*;
     use crate::read::startup::find;
+    use crate::win::com::Com;
 
     #[test]
     fn dau_bat_tat() {
@@ -51,9 +52,10 @@ mod tests {
     #[ignore = "chạy cùng Task Manager thật, chỉ trên GitHub Actions"]
     fn doi_chieu_task_manager() {
         assert!(std::env::var_os("GITHUB_ACTIONS").is_some());
+        let com = Com::start();
         let want = std::env::var("QC_BUOC").unwrap();
         for name in ["QcMauUser", "QcMauMachine", "QcMauWow", "QcMauLink.lnk"] {
-            let entry = find().into_iter().find(|entry| entry.id.name == name);
+            let entry = find(&com).into_iter().find(|entry| entry.id.name == name);
             let entry = entry.expect("có trong danh sách");
             match want.as_str() {
                 "tat" => set(&entry.id, false).unwrap(),

@@ -24,6 +24,7 @@ use crate::model::details::{self, Status};
 use crate::model::list::{Item, Member, Meter, Numbers, Section};
 use crate::model::performance::{Facts, Memory, Sample, gpu_by_process};
 use crate::model::{self, CpuTimes, Key, Process, Snapshot, group};
+use crate::win::com::Com;
 use crate::win::elevation;
 use crate::win::event::Event;
 use crate::win::handle::Handle;
@@ -317,6 +318,8 @@ struct SourceOfTicks {
     /// `Some(None)` là đã thử mở mà không được.
     network: Option<Option<Network>>,
     gpu: Option<Option<GpuShares>>,
+    /// Bật khi mở tab Khởi động lần đầu, giữ tới khi luồng đọc dừng.
+    com: Option<Com>,
     is_elevated: bool,
     has_cleaned: bool,
     before: Option<(Snapshot, Option<CpuTimes>)>,
@@ -398,6 +401,7 @@ impl SourceOfTicks {
             extras: Extras::default(),
             network: None,
             gpu: None,
+            com: None,
             is_elevated: elevation::is_elevated().unwrap_or(false),
             has_cleaned: false,
             before: None,
@@ -509,7 +513,9 @@ impl SourceOfTicks {
         match self.view {
             View::Startup => {
                 self.reads = self.reads.saturating_add(1);
-                return Ok(Data::Startup(startup::find()));
+                return Ok(Data::Startup(startup::find(
+                    self.com.get_or_insert_with(Com::start),
+                )));
             }
             View::Services => {
                 self.reads = self.reads.saturating_add(1);

@@ -53,8 +53,9 @@ pub struct Entry {
     pub is_on: bool,
 }
 
-pub fn find() -> Vec<Entry> {
-    let _com = Com::start();
+/// `_com` cho biết COM đã bật trên luồng này. Bên gọi giữ nó lâu dài, vì mỗi lần bật rồi tắt COM Windows
+/// bỏ sót một handle.
+pub fn find(_com: &Com) -> Vec<Entry> {
     let mut found = Vec::new();
     for (hive, view, source) in [
         (Hive::CurrentUser, View::Bits64, Source::Run),
@@ -134,4 +135,39 @@ pub fn is_on(id: &Id) -> bool {
     Key::open(id.hive, &path, View::Bits64)
         .and_then(|key| key.first_byte(&id.name))
         .is_none_or(|first| first & 1 == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::read::{service, session};
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+
+    fn handles() -> i64 {
+        let mut count = 0;
+        // SAFETY: `count` là biến cục bộ.
+        unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) }.unwrap();
+        count.into()
+    }
+
+    /// Các tab này được mở đi mở lại nhiều lần.
+    #[test]
+    fn doc_nhieu_lan_khong_sot_handle() {
+        let com = Com::start();
+        let growth = |read: &dyn Fn()| {
+            read();
+            let before = handles();
+            (0..60).for_each(|_| read());
+            handles() - before
+        };
+        let found = [
+            growth(&|| drop(find(&com))),
+            growth(&|| drop(session::all())),
+            growth(&|| drop(service::all())),
+            growth(&|| drop(Com::start())),
+        ];
+        println!("Handle tăng thêm: {found:?}");
+        // Bài thử khác chạy cùng lúc cũng mở handle, nên chỉ bắt lỗi sót ở mỗi lần đọc.
+        assert!(found[..3].iter().all(|growth| *growth < 40), "{found:?}");
+    }
 }

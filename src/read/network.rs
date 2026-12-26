@@ -150,12 +150,26 @@ unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
         let header = &record.EventHeader;
         let is_transfer = [TcpIpGuid, UdpIpGuid].contains(&header.ProviderId)
             && TRANSFERS.contains(&header.EventDescriptor.Opcode);
+        #[cfg(test)]
+        *tests::KINDS
+            .lock()
+            .unwrap()
+            .entry((
+                format!("{:?}", header.ProviderId),
+                header.EventDescriptor.Opcode,
+            ))
+            .or_insert(0u32) += 1;
         if !is_transfer || record.UserDataLength < 8 {
             return;
         }
         // Hai trường đầu của cả bốn loại sự kiện: PID và số byte.
         let data = record.UserData.cast::<u32>();
         let (pid, size) = (data.read_unaligned(), data.add(1).read_unaligned());
+        #[cfg(test)]
+        tests::SEEN
+            .lock()
+            .unwrap()
+            .push((pid, header.EventDescriptor.Opcode, size));
         if let Some(totals) = record.UserContext.cast::<Totals>().as_ref() {
             let mut totals = totals.lock().unwrap_or_else(PoisonError::into_inner);
             *totals.entry(pid).or_default() += u64::from(size);
@@ -169,6 +183,10 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::time::Duration;
+
+    pub static SEEN: Mutex<Vec<(u32, u8, u32)>> = Mutex::new(Vec::new());
+    pub static KINDS: std::sync::LazyLock<Mutex<HashMap<(String, u8), u32>>> =
+        std::sync::LazyLock::new(Default::default);
 
     /// Gửi 8 MB qua TCP trong chính bài thử rồi xem có đếm đúng cho PID này không.
     #[test]
@@ -202,6 +220,40 @@ mod tests {
         let own = speeds.get(&std::process::id()).copied().unwrap_or(0.0);
         let bytes = own * started.elapsed().as_secs_f64();
         println!("{bytes} byte, {} tiến trình", speeds.len());
+        println!("{speeds:?} own {}", std::process::id());
+        {
+            let seen = SEEN.lock().unwrap();
+            println!(
+                "{} {:?}",
+                seen.len(),
+                &seen[seen.len().saturating_sub(60)..]
+            );
+            println!("{:?}", KINDS.lock().unwrap());
+        }
+        KINDS.lock().unwrap().clear();
+        network.take();
+        let begin = Instant::now();
+        let mut curl = std::process::Command::new("curl.exe")
+            .args(["-sL", "-o", "NUL", "-w", "%{size_download}"])
+            .arg("https://github.com/cli/cli/releases/download/v2.40.0/gh_2.40.0_windows_amd64.zip")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = curl.id();
+        curl.wait().unwrap();
+        let mut text = String::new();
+        curl.stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        thread::sleep(Duration::from_millis(2500));
+        let speeds = network.take();
+        println!(
+            "curl {pid} tải {text}, đếm {:?}; {speeds:?} {:?}",
+            speeds.get(&pid).map(|s| s * begin.elapsed().as_secs_f64()),
+            KINDS.lock().unwrap()
+        );
         // Cả gửi và nhận đều là của tiến trình này.
         assert!(bytes > SIZE as f64 * 0.9, "{bytes}");
         assert!(bytes < SIZE as f64 * 3.0, "{bytes}");
