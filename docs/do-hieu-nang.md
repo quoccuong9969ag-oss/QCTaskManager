@@ -112,3 +112,50 @@ Từng khâu lúc mở QCTaskManager, tính từ khi Windows tạo tiến trình
   158.1 ms  Kích hoạt
   158.3 ms  Danh sách có dữ liệu
 ```
+
+## Máy đích, giai đoạn 6
+
+QCTaskManager 0.7.0 có đủ bảy tab. Bản đo ngắn khoảng 5 phút: 2 lượt, mỗi lần đo CPU 5 giây, thay vì 5 lượt và 60 giây như mục B3.
+
+- **Thắng cả 15 chỉ số so được.** Ở từng chỉ số, lượt tệ nhất của QCTaskManager vẫn tốt hơn lượt tốt nhất của Task Manager. Với 2 lượt, script lấy số cao hơn làm số giữa cho cả hai app.
+- **Danh sách có dữ liệu:** 141 ms so với 644 ms. Một lần dò Task Manager tốn khoảng 133 ms; trừ hết phần này thì Task Manager vẫn cần khoảng 511 ms.
+- **RAM so với 0.3.0:** tab Tiến trình 6,39 MB, trước là 5,89 MB, tăng 8%.
+- **Không có gì để so:** tab Vì sao chậm, vì Task Manager không có tab này.
+- **Chưa đo:** lần mở đầu tiên sau khi bật máy; dùng liên tục 2 giờ.
+
+Kết quả đo 26/12/2026 13:37
+Windows build 19044, 2 nhân, 4 luồng, RAM 7.9 GB, 140 tiến trình
+Máy đã bật 14 phút. Số lượt: 2, mỗi lần đo CPU 5 giây. Số đầu là số giữa, trong ngoặc là từng lượt.
+
+| Chỉ số | Task Manager | QCTaskManager 0.7.0 |
+|---|---|---|
+| Mở lại: hiện cửa sổ (ms) | 100 (51; 100) | 40 (34; 40) |
+| Mở lại: danh sách có dữ liệu (ms) | 644 (539; 644) | 141 (134; 141) |
+| Mở lại: danh sách có dữ liệu, sớm nhất có thể (ms) | 100 (51; 100) | 41 (36; 41) |
+| Mở lại: riêng một lần dò khi đã mở xong (ms) | 133 (133; 126) | Chưa có |
+| CPU, tab Tiến trình (% toàn máy) | 0.532 (0.532; 0.415) | 0.132 (0.132; 0.127) |
+| CPU theo GetProcessTimes, tab Tiến trình (%) | 0.312 (0.312; 0.156) | 0 (0; 0) |
+| RAM riêng, tab Tiến trình (MB) | 19.6 (19.6; 18.78) | 6.39 (6.05; 6.39) |
+| CPU, tab Hiệu năng (% toàn máy) | 0.563 (0.563; 0.532) | 0.258 (0.257; 0.258) |
+| CPU theo GetProcessTimes, tab Hiệu năng (%) | 0.39 (0.39; 0.389) | 0 (0; 0) |
+| RAM riêng, tab Hiệu năng (MB) | 19.41 (19.41; 17.61) | 6.51 (6.3; 6.51) |
+| CPU, tab Người dùng (% toàn máy) | 0.203 (0.19; 0.203) | 0.093 (0.093; 0.081) |
+| CPU theo GetProcessTimes, tab Người dùng (%) | 0 (0; 0) | 0 (0; 0) |
+| RAM riêng, tab Người dùng (MB) | 19.54 (19.54; 18.25) | 7.14 (7.04; 7.14) |
+| CPU, tab Chi tiết (% toàn máy) | 0.356 (0.351; 0.356) | 0.129 (0.129; 0.121) |
+| CPU theo GetProcessTimes, tab Chi tiết (%) | 0 (0; 0) | 0 (0; 0) |
+| RAM riêng, tab Chi tiết (MB) | 21.04 (21.04; 19.78) | 7.37 (6.89; 7.37) |
+| CPU, tab Dịch vụ (% toàn máy) | 0.237 (0.237; 0.221) | 0.089 (0.087; 0.089) |
+| CPU theo GetProcessTimes, tab Dịch vụ (%) | 0 (0; 0) | 0 (0; 0) |
+| RAM riêng, tab Dịch vụ (MB) | 21.06 (21.06; 19.95) | 7.41 (7.14; 7.41) |
+| CPU, tab Khởi động (% toàn máy) | 0.254 (0.254; 0.23) | 0.06 (0.06; 0.057) |
+| CPU theo GetProcessTimes, tab Khởi động (%) | 0 (0; 0) | 0 (0; 0) |
+| RAM riêng, tab Khởi động (MB) | 21.3 (21.3; 19.97) | 7.09 (6.64; 7.09) |
+| CPU, khi thu nhỏ (% toàn máy) | 0.287 (0.287; 0.276) | 0 (0; 0) |
+| CPU theo GetProcessTimes, khi thu nhỏ (%) | 0 (0; 0) | 0 (0; 0) |
+| CPU, tab Vì sao chậm (% toàn máy) | Chưa có | 0.049 (0.049; 0.047) |
+| CPU theo GetProcessTimes, tab Vì sao chậm (%) | Chưa có | 0 (0; 0) |
+| RAM riêng, tab Vì sao chậm (MB) | Chưa có | 7.34 (7.34; 7.33) |
+| File exe (MB) | 1.29 | 0.97 |
+
+QCTaskManager thắng 15 chỉ số, thua 0.
