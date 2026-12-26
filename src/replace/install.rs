@@ -86,8 +86,7 @@ pub fn place() -> Result<PathBuf, Failure> {
         }
         copy(&own, &folder)?;
     }
-    fs::write(folder.join(RESCUE), RESCUE_TEXT.replace('\n', "\r\n"))
-        .map_err(|_| Failure::NotCopied)?;
+    fs::write(folder.join(RESCUE), RESCUE_TEXT).map_err(|_| Failure::NotCopied)?;
     let _com = Com::start();
     create_shortcut(&target)
         .and_then(|()| register(&target))

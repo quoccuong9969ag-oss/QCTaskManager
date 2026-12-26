@@ -30,8 +30,8 @@ const RULES: &[(&[&str], &[&str])] = &[
     ),
     (
         &["remove_file", "remove_dir", "MoveFile", "DeleteFile"],
-        // `src/act/run.rs` chỉ xoá file tạm trong bài thử của nó.
-        &["src/replace/", "src/act/run.rs"],
+        // Hai file sau chỉ xoá file tạm trong bài thử của chúng.
+        &["src/replace/", "src/act/run.rs", "src/export.rs"],
     ),
 ];
 
