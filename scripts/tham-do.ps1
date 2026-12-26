@@ -30,9 +30,9 @@ New-Item C:\thu -ItemType Directory -Force | Out-Null
 $src = 'using System; using System.IO; class P { static void Main() { File.WriteAllText(@"C:\thu\goi-" + DateTime.Now.Ticks + ".txt", Environment.CommandLine); } }'
 Add-Type -TypeDefinition $src -OutputAssembly C:\thu\giam.exe -OutputType ConsoleApplication
 function Links($Path) { @(fsutil hardlink list $Path | ForEach-Object { "C:$_" }) }
-function Sfc($Path) {
+function Restore-Original($Path) {
   $w = [Diagnostics.Stopwatch]::StartNew()
-  $text = (sfc "/scanfile=$Path" | Out-String) -replace "`0", ""
+  $text = (& "$env:windir\System32\sfc.exe" "/scanfile=$Path" | Out-String) -replace "`0", ""
   "sfc ma $LASTEXITCODE, $([int]$w.Elapsed.TotalSeconds) giay: $(($text -split "`r?`n" | Where-Object { $_.Trim() }) -join ' / ')"
 }
 "truoc khi bat quyen: $([W]::Rename("$env:windir\System32\taskmgr.exe", "$env:windir\System32\taskmgr.exe.qctm"))"
@@ -53,14 +53,14 @@ foreach ($file in "$env:windir\System32\taskmgr.exe", "$env:windir\SysWOW64\task
   "them Ctrl+Shift+Esc: $(@(Get-ChildItem C:\thu -Filter goi-*).Count - $before)"
   "xoa file goc: $([W]::Drop("$file.qctm")), con: $(Test-Path "$file.qctm")"
   "kho con nguyen: $((Get-FileHash $store[0]).Hash -eq $hash), quyen nhu cu: $((Get-Acl $store[0]).Sddl -eq $acl)"
-  Sfc $file
+  Restore-Original $file
   "khoi phuc dung file: $((Get-FileHash $file).Hash -eq $hash), quyen nhu cu: $((Get-Acl $file).Sddl -eq $acl), chu ky: $((Get-AuthenticodeSignature $file).Status)"
   "lien ket: $(Links $file)"
 }
 "--- File thieu han"
 $file = "$env:windir\System32\taskmgr.exe"; $hash = (Get-FileHash $file).Hash
 "xoa: $([W]::Drop($file)), con: $(Test-Path $file)"
-Sfc $file
+Restore-Original $file
 "khoi phuc dung file: $((Test-Path $file) -and (Get-FileHash $file).Hash -eq $hash)"
 "--- Task Manager dang chay"
 $running = Start-Process $file -PassThru; Start-Sleep 2
