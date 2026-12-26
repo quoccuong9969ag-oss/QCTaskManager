@@ -18,9 +18,9 @@ try {
     Start-Sleep -Seconds 3
     $app.Refresh()
     if ($app.MainWindowTitle -ne "QCTaskManager") { throw "Cửa sổ lạ: '$($app.MainWindowTitle)'" }
-    # Bảy tab, rồi chế độ Ít chi tiết hơn.
-    foreach ($tab in 0..7) {
-    if ($tab -eq 7) {
+    # Tám tab, rồi chế độ Ít chi tiết hơn.
+    foreach ($tab in 0..8) {
+    if ($tab -eq 8) {
         $null = [Native]::SendMessage($app.MainWindowHandle, 0x111, [IntPtr]111, [IntPtr]::Zero) # Nút Ít chi tiết hơn
     } else {
         $null = [Native]::SendMessage([Native]::GetDlgItem($app.MainWindowHandle, 104), 0x1330, [IntPtr]$tab, [IntPtr]::Zero) # TCM_SETCURFOCUS

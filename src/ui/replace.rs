@@ -7,6 +7,7 @@ use windows::core::{PCWSTR, w};
 use super::actions::{self, Done};
 use super::{Controls, ID_REPLACE, dialogs, processes, show_error};
 use crate::replace::{self, Action, Failure, State};
+use crate::tweak;
 
 pub const ITEMS: [PCWSTR; 4] = [
     w!("&Thay Task Manager của Windows..."),
@@ -75,12 +76,39 @@ pub fn choose(controls: Controls, index: usize) {
         }
         (FILE, State::On) if ask_replace(controls.window) => Action::ReplaceFile,
         (UPDATE, _) => Action::Update,
-        (REMOVE, _) if ask_remove(controls.window) => Action::Uninstall,
+        (REMOVE, _) if ask_remove(controls.window) => removal(controls.window),
         _ => return,
     };
     actions::start(controls, "Đang đợi Windows...", move || {
-        Done::Replace(action, replace::request(action))
+        Done::Replace(action, run(action))
     });
+}
+
+fn run(action: Action) -> Result<(), Failure> {
+    replace::request(action)?;
+    match action {
+        // Mục của riêng người dùng phải đổi từ tiến trình này, không phải từ bản có quyền quản trị.
+        Action::UndoAndUninstall => tweak::undo_user().map_err(|_| Failure::NotRemoved),
+        _ => Ok(()),
+    }
+}
+
+/// Đang có mục Tăng tốc nào bật thì hỏi có hoàn tác luôn không.
+fn removal(window: HWND) -> Action {
+    let is_agreed = !tweak::active().is_empty()
+        && dialogs::ask(
+            window,
+            "Hoàn tác luôn các mục Tăng tốc?",
+            "Các cài đặt Windows mà bạn đã đổi ở tab Tăng tốc sẽ trở lại như trước. Nếu giữ nguyên, sau \
+             khi gỡ app bạn phải tự đổi lại trong Windows.",
+            "Hoàn tác",
+            "Giữ nguyên",
+            false,
+        );
+    match is_agreed {
+        true => Action::UndoAndUninstall,
+        false => Action::Uninstall,
+    }
 }
 
 fn ask_enable(window: HWND) -> bool {
@@ -191,7 +219,9 @@ fn done(action: Action) -> &'static str {
         Action::Update => "Đã cập nhật bản đã cài. Lần mở sau sẽ dùng bản mới.",
         Action::ReplaceFile => "Đã xóa Task Manager của Windows. QCTaskManager đứng vào chỗ đó.",
         Action::RestoreFile => "Đã lấy lại file Task Manager của Windows.",
-        Action::Uninstall => "Đã gỡ. Task Manager của Windows đã trở lại; đóng app này là xong.",
+        Action::Uninstall | Action::UndoAndUninstall => {
+            "Đã gỡ. Task Manager của Windows đã trở lại; đóng app này là xong."
+        }
     }
 }
 
@@ -200,7 +230,7 @@ pub fn uninstall() {
     if !ask_remove(HWND::default()) {
         return;
     }
-    match replace::request(Action::Uninstall) {
+    match run(removal(HWND::default())) {
         Ok(()) => super::show_info("Đã gỡ QCTaskManager. Task Manager của Windows đã trở lại."),
         Err(Failure::Cancelled) => {}
         Err(failure) => show_error(failure.text()),

@@ -18,12 +18,13 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::processes::{self, Selection};
-use super::{Controls, WM_ACTION, dialogs, process_details, services, startup, users};
+use super::{Controls, WM_ACTION, boost, dialogs, process_details, services, startup, users};
 use crate::act::close::{self, Outcome};
 use crate::act::tune::{self, Failure, PRIORITIES};
 use crate::act::{Refusal, check, explorer, run};
 use crate::read::worker::View;
 use crate::replace::{self, Action};
+use crate::tweak;
 use crate::win::{self, elevation};
 
 const ID_CLOSE: usize = 1;
@@ -113,6 +114,8 @@ pub enum Done {
     Note(Option<String>),
     /// Bật, tắt, cập nhật hoặc gỡ phần thay Task Manager.
     Replace(Action, Result<(), replace::Failure>),
+    /// Bật hoặc hoàn tác một việc ở tab Tăng tốc.
+    Tweak(boost::Work, Result<(), tweak::Failure>),
     /// Mở lại app với quyền quản trị.
     Elevate(Result<(), run::Failure>),
 }
@@ -169,7 +172,7 @@ fn tab_button() -> Option<Button> {
         View::Startup => Some(startup::button()),
         View::Users => Some(users::button()),
         View::Services => Some(services::button()),
-        View::Processes | View::Performance | View::Details | View::Slow => None,
+        View::Processes | View::Performance | View::Details | View::Slow | View::Boost => None,
     }
 }
 
@@ -421,6 +424,10 @@ pub fn on_done(controls: Controls) {
                 set_busy(controls, false);
                 super::replace::finish(controls, action, result);
             }
+            Done::Tweak(work, result) => {
+                set_busy(controls, false);
+                boost::finish(controls, work, result);
+            }
             Done::Run(Ok(())) | Done::Run(Err(run::Failure::Cancelled)) => {}
             Done::Run(Err(run::Failure::Other(error))) => {
                 dialogs::error(
@@ -502,7 +509,7 @@ pub fn context_menu(controls: Controls, place: Option<POINT>) {
         View::Startup => return startup::context_menu(controls, place),
         View::Users => return users::context_menu(controls, place),
         View::Services => return services::context_menu(controls, place),
-        View::Processes | View::Performance | View::Details | View::Slow => {}
+        View::Processes | View::Performance | View::Details | View::Slow | View::Boost => {}
     }
     let Some(selection) = super::selection() else {
         return;

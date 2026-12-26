@@ -7,6 +7,7 @@ mod original;
 use std::path::{Path, PathBuf};
 
 use crate::act::{registry, run};
+use crate::tweak;
 use crate::win::elevation;
 use crate::win::registry::{Hive, Key, View};
 
@@ -40,16 +41,19 @@ pub enum Action {
     Disable,
     Update,
     Uninstall,
+    /// Hoàn tác các mục Tăng tốc của máy rồi gỡ.
+    UndoAndUninstall,
     /// Thay hẳn file của Windows.
     ReplaceFile,
     RestoreFile,
 }
 
-const ACTIONS: [(Action, &str); 6] = [
+const ACTIONS: [(Action, &str); 7] = [
     (Action::Enable, "bat"),
     (Action::Disable, "tat"),
     (Action::Update, "cap-nhat"),
     (Action::Uninstall, "go"),
+    (Action::UndoAndUninstall, "hoan-tac-go"),
     (Action::ReplaceFile, "xoa-goc"),
     (Action::RestoreFile, "tra-goc"),
 ];
@@ -74,13 +78,15 @@ pub enum Failure {
     NotReplaced,
     /// Windows không lấy lại được `taskmgr.exe` gốc.
     NotRestored,
+    /// Chưa hoàn tác được các mục Tăng tốc nên chưa gỡ.
+    NotUndone,
     /// Không mở được bản có quyền quản trị, hoặc nó dừng giữa chừng.
     Unknown,
 }
 
 /// Mã thoát bắt đầu từ đây, để không lẫn với mã lỗi chung.
 const FIRST_CODE: u8 = 10;
-const FAILURES: [Failure; 9] = [
+const FAILURES: [Failure; 10] = [
     Failure::Other,
     Failure::NotCopied,
     Failure::Newer,
@@ -89,6 +95,7 @@ const FAILURES: [Failure; 9] = [
     Failure::NotRemoved,
     Failure::NotReplaced,
     Failure::NotRestored,
+    Failure::NotUndone,
     Failure::Unknown,
 ];
 
@@ -118,6 +125,9 @@ impl Failure {
             Self::NotRestored => {
                 "Windows chưa lấy lại được Task Manager gốc, nên QCTaskManager vẫn ở lại để bạn dùng. \
                  Hãy khởi động lại máy rồi thử lại."
+            }
+            Self::NotUndone => {
+                "Chưa hoàn tác được các mục Tăng tốc, nên chưa gỡ app. Hãy mở tab Tăng tốc để xem."
             }
             Self::Unknown => "Không làm xong được. Hãy thử lại.",
         }
@@ -208,6 +218,10 @@ fn perform(action: Action) -> Result<(), Failure> {
             original::restore()?;
             disable()?;
             install::remove()
+        }
+        Action::UndoAndUninstall => {
+            tweak::undo_machine().map_err(|_| Failure::NotUndone)?;
+            perform(Action::Uninstall)
         }
         Action::ReplaceFile => {
             if state() != State::On {

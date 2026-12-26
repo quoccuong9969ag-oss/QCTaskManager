@@ -1,10 +1,12 @@
 //! Cửa sổ chính: thực đơn, thanh tab, ô tìm và dòng trạng thái.
 
 mod actions;
+mod boost;
 mod details;
 mod dialogs;
 mod draw;
 mod list;
+mod page;
 mod performance;
 mod process_details;
 mod processes;
@@ -75,6 +77,7 @@ const ID_USERS: usize = 109;
 const ID_SERVICES: usize = 110;
 const ID_MODE: usize = 111;
 const ID_SLOW: usize = 112;
+const ID_BOOST: usize = 113;
 const ID_EXIT: usize = 201;
 const ID_TOPMOST: usize = 202;
 const ID_REFRESH: usize = 203;
@@ -129,7 +132,7 @@ struct Controls {
 
 /// Tab là một danh sách, nên có ô tìm và nút ở góc.
 fn has_list(view: View) -> bool {
-    !matches!(view, View::Performance | View::Slow)
+    !matches!(view, View::Performance | View::Slow | View::Boost)
 }
 
 fn tab_name(view: View) -> &'static str {
@@ -141,6 +144,7 @@ fn tab_name(view: View) -> &'static str {
         View::Details => "Chi tiết",
         View::Services => "Dịch vụ",
         View::Slow => "Vì sao chậm",
+        View::Boost => "Tăng tốc",
     }
 }
 
@@ -202,7 +206,12 @@ fn selection() -> Option<Selection> {
     match view() {
         View::Processes => processes::selection(),
         View::Details => process_details::selection(),
-        View::Performance | View::Startup | View::Users | View::Services | View::Slow => None,
+        View::Performance
+        | View::Startup
+        | View::Users
+        | View::Services
+        | View::Slow
+        | View::Boost => None,
     }
 }
 
@@ -212,7 +221,9 @@ fn selected_place() -> POINT {
         View::Startup => table::selected_place(&startup::TABLE),
         View::Users => table::selected_place(&users::TABLE),
         View::Services => table::selected_place(&services::TABLE),
-        View::Processes | View::Performance | View::Slow => processes::selected_place(),
+        View::Processes | View::Performance | View::Slow | View::Boost => {
+            processes::selected_place()
+        }
     }
 }
 
@@ -236,6 +247,7 @@ fn create_body(window: HWND, view: View, dpi: i32) -> Result<HWND> {
         View::Processes => Err(Error::empty()), // Luôn có sẵn.
         View::Performance => performance::create(window, ID_PERFORMANCE, dpi),
         View::Slow => slow::create(window, ID_SLOW, dpi),
+        View::Boost => boost::create(window, ID_BOOST, dpi),
         View::Details => {
             let list = list(w!("Chi tiết"), ID_DETAILS)?;
             process_details::start(list, dpi);
@@ -266,7 +278,7 @@ fn rebuild(view: View) {
         View::Startup => table::arrange(&startup::TABLE),
         View::Users => table::arrange(&users::TABLE),
         View::Services => table::arrange(&services::TABLE),
-        View::Processes | View::Performance | View::Slow => {}
+        View::Processes | View::Performance | View::Slow | View::Boost => {}
     }
 }
 
@@ -304,8 +316,11 @@ fn show_tab(wanted: View) {
             let _ = SetFocus(Some(body(controls, wanted)));
         }
     }
-    if wanted == View::Performance {
-        performance::focus();
+    match wanted {
+        View::Performance => performance::focus(),
+        View::Slow => slow::refresh_risk(),
+        View::Boost => boost::refresh(),
+        _ => {}
     }
     // Vẽ lại những gì đã đổi trong lúc tab này bị giấu.
     processes::on_activate();
@@ -1074,6 +1089,7 @@ extern "system" fn window_proc(
                 table::apply_dpi(&services::TABLE, dpi);
                 performance::apply_dpi(dpi);
                 slow::apply_dpi(dpi);
+                boost::apply_dpi(dpi);
                 let _ = SetWindowPos(
                     window,
                     None,

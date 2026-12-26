@@ -1,18 +1,14 @@
 //! Tab Vì sao chậm: mỗi kết luận là một khối chữ kèm nút mở app đó ở tab Tiến trình.
-//!
-//! Dùng ô chữ và nút có sẵn của Windows để trình đọc màn hình và phím Tab đi qua được.
 
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::SetScrollInfo;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{PCWSTR, Result, w};
 
-use super::{create_child, message_font, processes, scale, scaled_message_font, send};
+use super::page::{self, Fonts, GAP, Layout, PADDING};
+use super::{boost, processes};
 use crate::model::diagnose::{Finding, Report};
 use crate::model::performance::uptime;
 
@@ -20,13 +16,10 @@ const CLASS: PCWSTR = w!("QCTaskManagerSlow");
 /// Bằng số kết luận tối đa của phần chẩn đoán.
 const BLOCKS: usize = 4;
 const ID_BUTTON: usize = 1;
+const ID_UNDO: usize = ID_BUTTON + BLOCKS;
 
 /// Kích thước ở 96 DPI.
-const PADDING: i32 = 16;
-const GAP: i32 = 4;
 const BUTTON_WIDTH: i32 = 120;
-const BUTTON_HEIGHT: i32 = 26;
-const LINE: i32 = 40;
 
 #[derive(Clone, Copy)]
 struct Block {
@@ -38,23 +31,16 @@ struct Block {
 struct Pane {
     window: HWND,
     dpi: i32,
-    font: HFONT,
-    big_font: HFONT,
+    fonts: Fonts,
     heading: HWND,
     blocks: [Block; BLOCKS],
+    /// Nhắc các mục giảm bảo mật đang bật ở tab Tăng tốc, và nút hoàn tác chúng.
+    risk: HWND,
+    undo: HWND,
     footer: HWND,
     report: Option<Report>,
+    risk_text: Option<String>,
     scrolled: i32,
-}
-
-impl Drop for Pane {
-    fn drop(&mut self) {
-        // SAFETY: hai phông do ta tạo; các ô dùng chúng đang bị huỷ.
-        unsafe {
-            let _ = DeleteObject(self.font.into());
-            let _ = DeleteObject(self.big_font.into());
-        }
-    }
 }
 
 thread_local! {
@@ -67,60 +53,25 @@ fn with<R>(action: impl FnOnce(&mut Pane) -> R) -> Option<R> {
 }
 
 pub fn create(parent: HWND, id: usize, dpi: i32) -> Result<HWND> {
-    // SAFETY: tên lớp là chuỗi tĩnh; `pane_proc` có đúng chữ ký mà Windows yêu cầu.
-    unsafe {
-        let class = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(pane_proc),
-            hInstance: GetModuleHandleW(None)?.into(),
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            // Theo tài liệu của WNDCLASSEXW: màu hệ thống phải cộng thêm 1.
-            hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as usize as *mut _),
-            lpszClassName: CLASS,
-            ..Default::default()
-        };
-        RegisterClassExW(&class);
-    }
-    let window = create_child(
-        parent,
-        CLASS,
-        w!("Vì sao chậm"),
-        WS_VSCROLL | WS_CLIPCHILDREN,
-        id,
-    )?;
-    // SAFETY: cửa sổ vừa tạo; WS_EX_CONTROLPARENT để phím Tab đi vào các nút bên trong.
-    unsafe { SetWindowLongPtrW(window, GWL_EXSTYLE, WS_EX_CONTROLPARENT.0 as isize) };
-    let label = || {
-        let label = create_child(window, w!("STATIC"), w!(""), WINDOW_STYLE(SS_NOPREFIX), 0)?;
-        // SAFETY: ô vừa tạo; ô chữ không nhận phím Tab.
-        unsafe {
-            let style = GetWindowLongPtrW(label, GWL_STYLE) & !(WS_TABSTOP.0 as isize);
-            SetWindowLongPtrW(label, GWL_STYLE, style);
-        }
-        Ok::<_, windows::core::Error>(label)
-    };
+    let window = page::create(parent, CLASS, w!("Vì sao chậm"), id, Some(pane_proc))?;
     let block = |index: usize| {
         Ok::<_, windows::core::Error>(Block {
-            title: label()?,
-            text: label()?,
-            button: create_child(
-                window,
-                w!("BUTTON"),
-                w!("Xem tiến trình"),
-                WINDOW_STYLE(BS_PUSHBUTTON as u32),
-                ID_BUTTON + index,
-            )?,
+            title: page::label(window)?,
+            text: page::label(window)?,
+            button: page::button(window, w!("Xem tiến trình"), ID_BUTTON + index)?,
         })
     };
     let pane = Pane {
         window,
         dpi,
-        font: HFONT::default(),
-        big_font: HFONT::default(),
-        heading: label()?,
+        fonts: Fonts::new(dpi),
+        heading: page::label(window)?,
         blocks: [block(0)?, block(1)?, block(2)?, block(3)?],
-        footer: label()?,
+        risk: page::label(window)?,
+        undo: page::button(window, w!("Hoàn tác"), ID_UNDO)?,
+        footer: page::label(window)?,
         report: None,
+        risk_text: None,
         scrolled: 0,
     };
     PANE.set(Some(pane));
@@ -128,48 +79,50 @@ pub fn create(parent: HWND, id: usize, dpi: i32) -> Result<HWND> {
     Ok(window)
 }
 
-/// `SS_NOPREFIX`: dấu `&` trong tên app là chữ thường, không phải phím tắt.
-const SS_NOPREFIX: u32 = windows::Win32::System::SystemServices::SS_NOPREFIX.0;
-
 pub fn stop() {
     drop(PANE.take());
 }
 
+/// Tab chưa được mở lần nào thì không làm gì.
 pub fn apply_dpi(dpi: i32) {
-    let mut fonts = (message_font(dpi), scaled_message_font(dpi, 1.25));
-    let Some((small, big, blocks, heading, footer)) = with(|pane| {
+    let Some((old, normal, big, controls)) = with(|pane| {
         pane.dpi = dpi;
-        std::mem::swap(&mut pane.font, &mut fonts.0);
-        std::mem::swap(&mut pane.big_font, &mut fonts.1);
-        (
-            pane.font,
-            pane.big_font,
-            pane.blocks,
-            pane.heading,
-            pane.footer,
-        )
+        let old = std::mem::replace(&mut pane.fonts, Fonts::new(dpi));
+        (old, pane.fonts.normal, pane.fonts.big, controls(pane))
     }) else {
-        // Tab chưa được mở lần nào.
-        for font in [fonts.0, fonts.1] {
-            // SAFETY: phông vừa tạo và chưa ai dùng.
-            let _ = unsafe { DeleteObject(font.into()) };
-        }
         return;
     };
-    let set = |control, font: HFONT| send(control, WM_SETFONT, font.0 as usize, 0);
-    for block in blocks {
-        set(block.title, big);
-        set(block.text, small);
-        set(block.button, small);
+    let (titles, others) = controls;
+    for control in titles {
+        page::set_font(control, big);
     }
-    set(heading, big);
-    set(footer, small);
-    for font in [fonts.0, fonts.1] {
-        if !font.is_invalid() {
-            // SAFETY: phông cũ do ta tạo và không còn ô nào dùng.
-            let _ = unsafe { DeleteObject(font.into()) };
-        }
+    for control in others {
+        page::set_font(control, normal);
     }
+    drop(old);
+    arrange();
+}
+
+/// Các ô chữ to, rồi các ô còn lại.
+fn controls(pane: &Pane) -> (Vec<HWND>, Vec<HWND>) {
+    let titles = pane.blocks.iter().map(|block| block.title);
+    let others = pane
+        .blocks
+        .iter()
+        .flat_map(|block| [block.text, block.button]);
+    (
+        titles.chain([pane.heading]).collect(),
+        others.chain([pane.risk, pane.undo, pane.footer]).collect(),
+    )
+}
+
+/// Xem lại các mục giảm bảo mật, khi mở tab hoặc khi vừa đổi chúng.
+pub fn refresh_risk() {
+    if with(|_| ()).is_none() {
+        return;
+    }
+    let text = boost::risk();
+    with(|pane| pane.risk_text = text);
     arrange();
 }
 
@@ -231,155 +184,53 @@ fn footer(report: Option<&Report>) -> String {
     lines.join("\n")
 }
 
-/// Đặt chữ và chỗ cho mọi ô. Chỉ động vào ô có thay đổi, để không nhấp nháy.
 fn arrange() {
-    let Some((window, dpi, fonts, controls, report, scrolled)) = with(|pane| {
+    let Some((window, dpi, normal, big, shown, report, risk, scrolled, all)) = with(|pane| {
         (
             pane.window,
             pane.dpi,
-            (pane.font, pane.big_font),
-            (pane.heading, pane.blocks, pane.footer),
+            pane.fonts.normal,
+            pane.fonts.big,
+            (pane.heading, pane.blocks, pane.risk, pane.undo, pane.footer),
             pane.report.clone(),
+            pane.risk_text.clone(),
             pane.scrolled,
+            controls(pane),
         )
     }) else {
         return;
     };
-    let size = |value| scale(value, dpi);
-    let mut area = RECT::default();
-    // SAFETY: cửa sổ còn sống; `area` là biến cục bộ.
-    let _ = unsafe { GetClientRect(window, &mut area) };
-    let width = area.right - size(PADDING) * 2;
-    if width <= 0 || area.bottom <= 0 {
+    let Some(mut layout) = Layout::new(window, dpi) else {
         return;
-    }
-    let (heading_label, blocks, footer_label) = controls;
+    };
+    let (heading_label, blocks, risk_label, undo, footer_label) = shown;
     let report = report.as_ref();
-    // Các ô cần hiện: ô, chữ, chỗ (theo toạ độ của trang, chưa trừ phần đã cuộn).
-    let mut places: Vec<(HWND, Option<String>, RECT)> = Vec::new();
-    let mut top = size(PADDING);
-    let mut add = |control, text: String, font, width: i32, top: &mut i32| {
-        let height = height_of(window, font, &text, width);
-        places.push((control, Some(text), at(size(PADDING), *top, width, height)));
-        *top += height;
-    };
-    let title = heading(report).to_owned();
-    add(heading_label, title, fonts.1, width, &mut top);
-    top += size(PADDING);
+    let width = layout.width();
+    let left = width - layout.size(BUTTON_WIDTH + PADDING);
+    layout.text(heading_label, heading(report).to_owned(), big, width);
+    layout.space(PADDING);
     let findings = report.map_or(&[][..], |report| &report.findings);
-    let mut buttons = Vec::new();
     for (finding, block) in findings.iter().zip(blocks) {
-        let left = width - size(BUTTON_WIDTH) - size(PADDING);
-        let start = top;
-        let title = format!("(!) {}", finding.title);
-        add(block.title, title, fonts.1, left, &mut top);
-        top += size(GAP);
-        add(block.text, block_text(finding), fonts.0, left, &mut top);
+        let start = layout.top;
+        layout.text(block.title, format!("(!) {}", finding.title), big, left);
+        layout.space(GAP);
+        layout.text(block.text, block_text(finding), normal, left);
         if finding.app.is_some() {
-            let left = area.right - size(PADDING + BUTTON_WIDTH);
-            let place = at(left, start, size(BUTTON_WIDTH), size(BUTTON_HEIGHT));
-            buttons.push((block.button, None, place));
-            top = top.max(place.bottom);
+            let bottom = layout.right_button(block.button, start, BUTTON_WIDTH);
+            layout.top = layout.top.max(bottom);
         }
-        top += size(PADDING);
+        layout.space(PADDING);
     }
-    add(footer_label, footer(report), fonts.0, width, &mut top);
-    places.extend(buttons);
-    let total = top + size(PADDING);
-    let scrolled = scrolled.clamp(0, (total - area.bottom).max(0));
+    if let Some(risk) = risk {
+        let bottom = layout.right_button(undo, layout.top, BUTTON_WIDTH);
+        layout.text(risk_label, risk, normal, left);
+        layout.top = layout.top.max(bottom);
+        layout.space(PADDING);
+    }
+    layout.text(footer_label, footer(report), normal, width);
+    let scrolled = layout.clamp(scrolled);
     with(|pane| pane.scrolled = scrolled);
-
-    let all = [heading_label, footer_label].into_iter().chain(
-        blocks
-            .into_iter()
-            .flat_map(|block| [block.title, block.text, block.button]),
-    );
-    for control in all {
-        let shown = places.iter().find(|(shown, ..)| *shown == control);
-        // SAFETY: các ô còn sống; chuỗi sống tới hết câu lệnh.
-        unsafe {
-            let Some((_, text, place)) = shown else {
-                let _ = ShowWindow(control, SW_HIDE);
-                continue;
-            };
-            if let Some(text) = text
-                && text_of(control) != *text
-            {
-                let _ = SetWindowTextW(control, &HSTRING::from(text));
-            }
-            let mut now = RECT::default();
-            let _ = GetWindowRect(control, &mut now);
-            let mut corner = [windows::Win32::Foundation::POINT {
-                x: now.left,
-                y: now.top,
-            }];
-            MapWindowPoints(None, Some(window), &mut corner);
-            let (width, height) = (place.right - place.left, place.bottom - place.top);
-            let wanted = (place.left, place.top - scrolled, width, height);
-            let old = (
-                corner[0].x,
-                corner[0].y,
-                now.right - now.left,
-                now.bottom - now.top,
-            );
-            if wanted != old {
-                let _ = MoveWindow(control, wanted.0, wanted.1, width, height, true);
-            }
-            let _ = ShowWindow(control, SW_SHOWNA);
-        }
-    }
-    let info = SCROLLINFO {
-        cbSize: size_of::<SCROLLINFO>() as u32,
-        fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
-        nMax: total - 1,
-        nPage: area.bottom as u32,
-        nPos: scrolled,
-        ..Default::default()
-    };
-    // SAFETY: cửa sổ còn sống; `info` đã khai báo đúng kích thước.
-    unsafe { SetScrollInfo(window, SB_VERT, &info, true) };
-}
-
-fn at(left: i32, top: i32, width: i32, height: i32) -> RECT {
-    RECT {
-        left,
-        top,
-        right: left + width,
-        bottom: top + height,
-    }
-}
-
-fn text_of(control: HWND) -> String {
-    // SAFETY: ô còn sống; vùng nhớ đủ chỗ cho cả ký tự kết thúc.
-    unsafe {
-        let mut units = vec![0u16; GetWindowTextLengthW(control).max(0) as usize + 1];
-        let length = GetWindowTextW(control, &mut units) as usize;
-        String::from_utf16_lossy(units.get(..length).unwrap_or_default())
-    }
-}
-
-/// Chiều cao của đoạn chữ khi tự xuống dòng trong `width`.
-fn height_of(window: HWND, font: HFONT, text: &str, width: i32) -> i32 {
-    let mut units: Vec<u16> = text.encode_utf16().collect();
-    if units.is_empty() {
-        return 0;
-    }
-    let mut area = at(0, 0, width, 0);
-    // SAFETY: vùng vẽ được trả lại đúng một lần, sau khi đặt lại phông cũ; các biến là biến cục bộ.
-    unsafe {
-        let dc = GetDC(Some(window));
-        let old = SelectObject(dc, font.into());
-        let format = DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EXPANDTABS;
-        DrawTextW(dc, &mut units, &mut area, format);
-        SelectObject(dc, old);
-        ReleaseDC(Some(window), dc);
-    }
-    area.bottom
-}
-
-fn scroll_by(change: i32) {
-    with(|pane| pane.scrolled = pane.scrolled.saturating_add(change));
-    arrange();
+    layout.apply(all.0.into_iter().chain(all.1), scrolled);
 }
 
 extern "system" fn pane_proc(
@@ -388,58 +239,26 @@ extern "system" fn pane_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let line = with(|pane| scale(LINE, pane.dpi)).unwrap_or(LINE);
-    // SAFETY: Windows gọi hàm này với `window` hợp lệ.
-    unsafe {
-        match message {
-            WM_SIZE => {
-                arrange();
-                LRESULT(0)
-            }
-            WM_CTLCOLORSTATIC => {
-                let dc = HDC(wparam.0 as *mut _);
-                SetTextColor(
-                    dc,
-                    windows::Win32::Foundation::COLORREF(GetSysColor(COLOR_WINDOWTEXT)),
-                );
-                SetBkColor(
-                    dc,
-                    windows::Win32::Foundation::COLORREF(GetSysColor(COLOR_WINDOW)),
-                );
-                LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize)
-            }
-            WM_COMMAND => {
-                let index = (wparam.0 & 0xFFFF).wrapping_sub(ID_BUTTON);
-                let app: Option<Arc<str>> =
-                    with(|pane| pane.report.as_ref()?.findings.get(index)?.app.clone()).flatten();
-                if let Some(app) = app.filter(|_| wparam.0 >> 16 == BN_CLICKED as usize) {
-                    processes::reveal(app);
-                }
-                LRESULT(0)
-            }
-            WM_MOUSEWHEEL => {
-                let is_up = ((wparam.0 >> 16) as i16) > 0;
-                scroll_by(if is_up { -line } else { line });
-                LRESULT(0)
-            }
-            WM_VSCROLL => {
-                let mut area = RECT::default();
-                let _ = GetClientRect(window, &mut area);
-                let place = ((wparam.0 >> 16) & 0xFFFF) as i32;
-                match SCROLLBAR_COMMAND((wparam.0 & 0xFFFF) as i32) {
-                    SB_LINEUP => scroll_by(-line),
-                    SB_LINEDOWN => scroll_by(line),
-                    SB_PAGEUP => scroll_by(-area.bottom),
-                    SB_PAGEDOWN => scroll_by(area.bottom),
-                    SB_THUMBTRACK => {
-                        with(|pane| pane.scrolled = place);
-                        arrange();
-                    }
-                    _ => {}
-                }
-                LRESULT(0)
-            }
-            _ => DefWindowProcW(window, message, wparam, lparam),
+    if message == WM_COMMAND {
+        if wparam.0 >> 16 != BN_CLICKED as usize {
+            return LRESULT(0);
         }
+        let id = wparam.0 & 0xFFFF;
+        if id == ID_UNDO {
+            boost::undo_risky();
+            return LRESULT(0);
+        }
+        let index = id.wrapping_sub(ID_BUTTON);
+        let app: Option<Arc<str>> =
+            with(|pane| pane.report.as_ref()?.findings.get(index)?.app.clone()).flatten();
+        if let Some(app) = app {
+            processes::reveal(app);
+        }
+        return LRESULT(0);
     }
+    let dpi = with(|pane| pane.dpi).unwrap_or(super::BASE_DPI);
+    page::handle(window, message, wparam, lparam, dpi, |place| {
+        with(|pane| pane.scrolled = place(pane.scrolled));
+        arrange();
+    })
 }
