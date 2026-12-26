@@ -77,7 +77,7 @@ jobs:
       - name: Gói bản chạy và bộ đo
         run: |
           New-Item dist/goi -ItemType Directory | Out-Null
-          Copy-Item "target/$env:TARGET/release/qctaskmanager.exe", scripts/so-voi-taskmgr.ps1, scripts/1-do.bat, scripts/1-do-5-phut.bat, scripts/2-do-lan-dau.bat, scripts/3-xuat-so-lieu.bat, scripts/4-do-toc-do-mo.bat, scripts/5-do-cuoi.bat, LICENSE, GIAY-PHEP-BEN-THU-BA.txt dist/goi
+          Copy-Item "target/$env:TARGET/release/qctaskmanager.exe", scripts/so-voi-taskmgr.ps1, scripts/1-do.bat, scripts/1-do-5-phut.bat, scripts/2-do-lan-dau.bat, scripts/3-xuat-so-lieu.bat, scripts/4-do-toc-do-mo.bat, LICENSE, GIAY-PHEP-BEN-THU-BA.txt dist/goi
           Compress-Archive dist/goi/* dist/QCTaskManager.zip
           Remove-Item dist/goi -Recurse
           $hash = (Get-FileHash dist/QCTaskManager.zip -Algorithm SHA256).Hash.ToLower()
@@ -98,6 +98,9 @@ jobs:
           ./scripts/so-voi-taskmgr.ps1 -Nhanh
           if ((Get-Item $memory).GetValue("TabKhiMo") -ne 8) { throw "Bộ đo không trả lại cài đặt của app" }
           ./scripts/so-voi-taskmgr.ps1 -Nhanh -LanDau
+          if (Test-Path scripts/ket-qua-do-lan-dau.txt) { throw "Mới đo một lượt mà đã ra kết quả" }
+          ./scripts/so-voi-taskmgr.ps1 -Nhanh -LanDau
+          if (-not (Select-String "mở trước: hiện cửa sổ \(ms\) \| \d+ \(\d+\) \| \d+ \(\d+\)" scripts/ket-qua-do-lan-dau.txt)) { throw "Thiếu số mở trước của một app" }
           ./scripts/so-voi-taskmgr.ps1 -ChiMo
 
   thay-task-manager:

@@ -2,7 +2,8 @@
 
 ## 1.0.0
 - Bản chính thức đầu tiên, gồm mọi phần của các bản 0.x.
-- Bộ đo mới 5-do-cuoi.bat: đo lần mở đầu tiên sau khi bật máy rồi đo cả hai app, khoảng 5 phút. Bộ đo đặt tạm tab mở đầu của app về Tiến trình và trả lại sau khi đo.
+- Cửa sổ hiện sớm hơn ở lần mở đầu tiên sau khi bật máy: app chỉ đọc số liệu và nạp biểu tượng sau khi cửa sổ đã hiện.
+- Bộ đo lần mở đầu tiên chạy hai lượt, mỗi lượt một app được mở trước, vì app mở trước luôn chậm hơn. Bộ đo đặt tạm tab mở đầu của app về Tiến trình và trả lại sau khi đo.
 
 ## 0.9.0
 - Tab Tăng tốc với năm mục: nguồn hiệu năng cao, giảm hiệu ứng hình ảnh, tắt ghi hình game, tạm dừng Windows Update 7 hoặc 35 ngày, tắt bảo vệ nhân. Mỗi mục ghi rõ được gì, mất gì và trạng thái đọc từ Windows. Không mục nào bật sẵn.
