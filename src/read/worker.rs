@@ -536,6 +536,8 @@ mod tests {
             let _ = send.send(());
         })
         .unwrap();
+        // Lần đọc đầu chưa có đường dẫn, để danh sách hiện ngay.
+        wait(&worker, &ready);
         wait(&worker, &ready);
         worker.show(View::Details);
         // Kết quả của tab cũ có thể còn trong hàng.
