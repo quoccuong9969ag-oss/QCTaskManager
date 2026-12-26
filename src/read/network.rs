@@ -210,15 +210,16 @@ mod tests {
         // Tải thật từ mạng ngoài bằng một tiến trình khác.
         network.take();
         let started = Instant::now();
-        let output = std::process::Command::new("curl.exe")
-            .args(["-sfL", "-o", "NUL", "-w", "%{size_download} %{process_id}"])
+        let curl = std::process::Command::new("curl.exe")
+            .args(["-sfL", "-o", "NUL", "-w", "%{size_download}"])
             .arg("https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe")
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
+        let pid = curl.id();
+        let output = curl.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
-        let text = String::from_utf8(output.stdout).unwrap();
-        let (size, pid) = text.split_once(' ').unwrap();
-        let (size, pid): (f64, u32) = (size.parse().unwrap(), pid.trim().parse().unwrap());
+        let size: f64 = String::from_utf8(output.stdout).unwrap().parse().unwrap();
         thread::sleep(Duration::from_millis(2500));
         let speeds = network.take();
         let bytes = speeds.get(&pid).copied().unwrap_or(0.0) * started.elapsed().as_secs_f64();
