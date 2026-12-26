@@ -13,7 +13,8 @@ use windows::core::PCWSTR;
 
 use super::scale;
 
-pub const COLUMNS: usize = 4;
+/// Số cột nhiều nhất. Cột không hiện thì rộng 0.
+pub const COLUMNS: usize = 6;
 
 pub const fn rgb(red: u32, green: u32, blue: u32) -> COLORREF {
     COLORREF(red | green << 8 | blue << 16)
@@ -52,7 +53,7 @@ pub enum Mark {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Cells {
     pub texts: [String; COLUMNS],
-    /// Mức tô màu của ba cột số. `None` là dòng tiêu đề nhóm.
+    /// Mức tô màu của các cột số. `None` là dòng tiêu đề nhóm.
     pub levels: Option<[usize; COLUMNS - 1]>,
     pub arrow: Arrow,
     pub is_member: bool,

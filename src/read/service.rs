@@ -1,23 +1,47 @@
-//! Dịch vụ đang chạy và PID của chúng. Chỉ xem.
+//! Các dịch vụ và PID của chúng. Chỉ xem.
 
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA};
 use windows::Win32::System::Services::{
-    CloseServiceHandle, ENUM_SERVICE_STATUS_PROCESSW, EnumServicesStatusExW, OpenSCManagerW,
-    OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, SC_ENUM_PROCESS_INFO, SC_HANDLE,
-    SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SERVICE_ACTIVE, SERVICE_QUERY_CONFIG,
+    CloseServiceHandle, ENUM_SERVICE_STATE, ENUM_SERVICE_STATUS_PROCESSW, EnumServicesStatusExW,
+    OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, SC_ENUM_PROCESS_INFO,
+    SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SERVICE_ACCEPT_STOP,
+    SERVICE_ACTIVE, SERVICE_QUERY_CONFIG, SERVICE_RUNNING, SERVICE_STATE_ALL, SERVICE_STOPPED,
     SERVICE_WIN32,
 };
 use windows::core::{HSTRING, PCWSTR, Result};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum State {
+    Running,
+    /// Đang chuyển giữa chạy và dừng, hoặc đang tạm dừng.
+    Changing,
+    Stopped,
+}
+
+#[derive(Clone, Debug)]
 pub struct Service {
+    /// 0 khi không chạy.
     pub pid: u32,
     /// Tên trong hệ thống, như `WinDefend`.
     pub name: String,
     /// Tên hiển thị theo ngôn ngữ của Windows.
     pub title: String,
+    pub state: State,
+    pub can_stop: bool,
 }
 
-struct Handle(SC_HANDLE);
+/// Handle của dịch vụ hoặc của trình quản lý dịch vụ, tự đóng khi hết dùng.
+pub struct Handle(SC_HANDLE);
+
+impl Handle {
+    pub fn new(handle: SC_HANDLE) -> Self {
+        Self(handle)
+    }
+
+    pub fn get(&self) -> SC_HANDLE {
+        self.0
+    }
+}
 
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -26,12 +50,20 @@ impl Drop for Handle {
     }
 }
 
-fn manager(access: u32) -> Result<Handle> {
+pub fn manager(access: u32) -> Result<Handle> {
     // SAFETY: hai chuỗi rỗng nghĩa là máy này và cơ sở dữ liệu mặc định.
     unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), access) }.map(Handle)
 }
 
 pub fn running() -> Result<Vec<Service>> {
+    list(SERVICE_ACTIVE)
+}
+
+pub fn all() -> Result<Vec<Service>> {
+    list(SERVICE_STATE_ALL)
+}
+
+fn list(state: ENUM_SERVICE_STATE) -> Result<Vec<Service>> {
     let manager = manager(SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE)?;
     let mut size = 64 * 1024usize;
     loop {
@@ -46,7 +78,7 @@ pub fn running() -> Result<Vec<Service>> {
                 manager.0,
                 SC_ENUM_PROCESS_INFO,
                 SERVICE_WIN32,
-                SERVICE_ACTIVE,
+                state,
                 Some(bytes),
                 &mut needed,
                 &mut count,
@@ -68,6 +100,13 @@ pub fn running() -> Result<Vec<Service>> {
                     pid: item.ServiceStatusProcess.dwProcessId,
                     name: crate::win::text(item.lpServiceName),
                     title: crate::win::text(item.lpDisplayName),
+                    state: match item.ServiceStatusProcess.dwCurrentState {
+                        SERVICE_RUNNING => State::Running,
+                        SERVICE_STOPPED => State::Stopped,
+                        _ => State::Changing,
+                    },
+                    can_stop: item.ServiceStatusProcess.dwControlsAccepted & SERVICE_ACCEPT_STOP
+                        != 0,
                 })
                 .collect());
         }
@@ -108,6 +147,11 @@ mod tests {
         let list = running().unwrap();
         let rpc = list.iter().find(|s| s.name == "RpcSs").unwrap();
         assert!(rpc.pid != 0 && !rpc.title.is_empty());
+        // Windows không cho dừng dịch vụ này.
+        assert!(rpc.state == State::Running && !rpc.can_stop);
+        let all = all().unwrap();
+        assert!(all.len() > list.len());
+        assert!(all.iter().any(|service| service.state == State::Stopped));
         let command = command("RpcSs").unwrap().to_lowercase();
         assert!(command.contains("svchost.exe"), "{command}");
         assert!(super::command("Khong co dich vu nay").is_err());

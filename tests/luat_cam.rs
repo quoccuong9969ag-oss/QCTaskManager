@@ -10,6 +10,16 @@ const RULES: &[(&[&str], &[&str])] = &[
     ),
     (
         &[
+            "ControlService",
+            "StartServiceW",
+            "ChangeServiceConfig",
+            "WTSLogoffSession",
+            "WTSDisconnectSession",
+        ],
+        &["src/act/"],
+    ),
+    (
+        &[
             "RegSet",
             "RegCreate",
             "RegDelete",
@@ -55,4 +65,5 @@ fn bai_thu_nay_co_bat_loi() {
     assert_eq!(check("src/act/mod.rs", "TerminateProcess(x)").len(), 0);
     assert_eq!(check("src/act/mod.rs", "RegSetValueExW").len(), 0);
     assert_eq!(check("src/read/mod.rs", "RegSetValueExW").len(), 1);
+    assert_eq!(check("src/ui/mod.rs", "ControlService(x)").len(), 1);
 }

@@ -50,7 +50,7 @@ fn main() {
         // Nạp các DLL này lúc mở app làm cửa sổ hiện chậm. Nơi nạp: src/win/delay_load.rs.
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
         for dll in [
-            "shell32", "pdh", "version", "dwmapi", "psapi", "oleaut32", "iphlpapi",
+            "shell32", "pdh", "version", "dwmapi", "psapi", "oleaut32", "iphlpapi", "wtsapi32",
         ] {
             println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}.dll");
         }

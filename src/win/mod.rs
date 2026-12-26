@@ -1,5 +1,6 @@
 //! Bọc các lời gọi Windows dùng chung.
 
+pub mod com;
 #[cfg(target_env = "msvc")]
 mod delay_load;
 pub mod elevation;
@@ -7,6 +8,8 @@ pub mod event;
 pub mod file_info;
 pub mod handle;
 pub mod icon;
+pub mod link;
+pub mod registry;
 pub mod startup;
 pub mod version;
 

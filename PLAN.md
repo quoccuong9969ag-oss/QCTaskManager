@@ -157,7 +157,7 @@ tests/
 | Card đồ họa | PDH `\GPU Engine(*)\Utilization Percentage` | Có rất nhiều bộ đếm con nên nặng: chỉ đọc khi mở mục Card đồ họa hoặc bật cột |
 | Mạng theo app | Phiên ETW nhân Windows, sự kiện TCP/UDP | Cần quyền quản trị. Chỉ khi bật cột. Đóng app phải dừng phiên ETW, kể cả khi app bị tắt ngang thì lần mở sau dọn |
 | Người đang đăng nhập | `WTSEnumerateSessionsW` | Chỉ khi mở tab Người dùng |
-| App khởi động | Dùng lại phần của app trước | Chỉ khi mở tab Khởi động |
+| App khởi động | Khóa `Run`, thư mục Startup, trạng thái ở `StartupApproved`; đối chiếu với Task Manager thật ở mỗi lượt CI | Chỉ khi mở tab Khởi động, 10 giây một lần. App cài từ Microsoft Store: // CHƯA XÁC MINH nơi lưu, chưa hiện |
 | Dung lượng ổ C | `GetDiskFreeSpaceExW`, 60 giây một lần | |
 
 **Về `NtQuerySystemInformation`.** Một lần gọi đủ số cho mọi tiến trình, không phải mở từng cái, và có cả tiến trình mà app không đủ quyền mở. Đổi lại Microsoft ghi rằng hàm này có thể thay đổi ở bản Windows sau, và một số trường không có trong tài liệu: byte 8 là RAM riêng, byte 16 là số lần lỗi trang cứng, byte 32, 40, 48 là giờ tạo, thời gian user, thời gian kernel, byte 232 và 240 là số byte đọc và ghi (theo khai báo của crate `ntapi`, bản 64-bit). Vì vậy bắt buộc:

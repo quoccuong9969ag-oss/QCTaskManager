@@ -1,6 +1,7 @@
 //! Danh sách ảo dạng bảng, chỉ vẽ lại ô có chữ thay đổi. Dùng cho các tab không gộp nhóm.
 
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::thread::LocalKey;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT};
@@ -10,7 +11,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::core::PWSTR;
 
 use super::draw::{self, Mark};
-use super::{list, scale, send};
+use super::{actions, list, processes, scale, send};
 
 const PADDING: i32 = 6;
 const ROW_HEIGHT: i32 = 22;
@@ -22,10 +23,30 @@ pub struct Column {
     pub is_number: bool,
 }
 
+impl Column {
+    pub const fn new(title: &'static str, width: i32, is_number: bool) -> Self {
+        Self {
+            title,
+            width,
+            is_number,
+        }
+    }
+}
+
 pub trait Line: 'static {
     type Key: Clone + PartialEq;
     fn key(&self) -> Self::Key;
     fn text(&self, column: usize) -> String;
+
+    /// Chiều tăng dần. Cột số phải tự so theo số.
+    fn compare(&self, other: &Self, column: usize) -> Ordering {
+        by_text(self, other, column)
+    }
+}
+
+pub fn by_text<T: Line + ?Sized>(a: &T, b: &T, column: usize) -> Ordering {
+    let lower = |line: &T| line.text(column).to_lowercase();
+    lower(a).cmp(&lower(b))
 }
 
 pub struct Table<T: Line> {
@@ -33,6 +54,8 @@ pub struct Table<T: Line> {
     columns: &'static [Column],
     dpi: i32,
     pub rows: Vec<T>,
+    /// Mọi dòng của nhịp gần nhất, kể cả dòng bị ô tìm lọc đi. Chỉ có khi dùng `fill`.
+    all: Vec<T>,
     pub sort: usize,
     pub descending: bool,
     selected: Option<T::Key>,
@@ -91,6 +114,7 @@ pub fn start<T: Line>(slot: &'static Slot<T>, list: HWND, columns: &'static [Col
         columns,
         dpi,
         rows: Vec::new(),
+        all: Vec::new(),
         sort: 0,
         descending: false,
         selected: None,
@@ -224,6 +248,57 @@ pub fn set_rows<T: Line>(slot: &'static Slot<T>, rows: Vec<T>) -> bool {
     with(slot, |table| table.is_moving = false);
     repaint(slot);
     is_lost
+}
+
+/// Số liệu mới của một tab để bảng tự lọc và sắp xếp.
+pub fn fill<T: Line + Clone>(slot: &'static Slot<T>, rows: Vec<T>) {
+    with(slot, |table| table.all = rows);
+    arrange(slot);
+    // Dòng đang chọn có thể vừa đổi trạng thái.
+    actions::update();
+}
+
+/// Lọc theo ô tìm, sắp xếp rồi vẽ phần thay đổi.
+pub fn arrange<T: Line + Clone>(slot: &'static Slot<T>) {
+    let search = processes::search_text();
+    let search = search.trim();
+    let Some(rows) = with(slot, |table| {
+        let columns = 0..table.columns.len();
+        let has_text = |row: &&T| {
+            let mut texts = columns.clone().map(|column| row.text(column));
+            search.is_empty() || texts.any(|text| text.to_lowercase().contains(search))
+        };
+        let mut rows: Vec<T> = table.all.iter().filter(has_text).cloned().collect();
+        rows.sort_by(|a, b| {
+            let order = a.compare(b, table.sort).then_with(|| by_text(a, b, 0));
+            if table.descending {
+                order.reverse()
+            } else {
+                order
+            }
+        });
+        rows
+    }) else {
+        return;
+    };
+    if set_rows(slot, rows) {
+        processes::update_actions();
+    }
+}
+
+/// Xử lý thông báo của bảng dùng `fill`.
+///
+/// # Safety
+/// `lparam` phải là con trỏ mà danh sách gửi kèm `WM_NOTIFY`.
+pub unsafe fn on_own_notify<T: Line + Clone>(slot: &'static Slot<T>, lparam: LPARAM) -> LRESULT {
+    // SAFETY: cùng điều kiện với hàm này.
+    let (result, event) = unsafe { on_notify(slot, lparam) };
+    match event {
+        Event::None => {}
+        Event::Selected => actions::on_selection(),
+        Event::Sorted => arrange(slot),
+    }
+    result
 }
 
 /// So từng ô đang nhìn thấy với những gì đã vẽ, chỉ yêu cầu vẽ lại ô khác.

@@ -114,6 +114,21 @@ impl Gpu {
     }
 }
 
+/// Bộ phận bận nhất của card đồ họa theo từng tiến trình, đọc từ cùng các bộ đếm với `engines`.
+pub fn gpu_by_process(counters: &[(String, f64)]) -> HashMap<u32, f64> {
+    let mut found: HashMap<u32, f64> = HashMap::new();
+    for (name, value) in counters {
+        let pid = name
+            .strip_prefix("pid_")
+            .and_then(|rest| rest.split('_').next()?.parse().ok());
+        if let Some(pid) = pid {
+            let highest = found.entry(pid).or_default();
+            *highest = highest.max(*value);
+        }
+    }
+    found
+}
+
 /// Cộng các bộ đếm `pid_…_luid_…_phys_0_eng_3_engtype_3D` của mọi tiến trình theo từng bộ phận, rồi lấy
 /// bộ phận bận nhất của mỗi loại.
 pub fn engines(counters: &[(String, f64)]) -> Vec<(String, f64)> {
@@ -504,6 +519,19 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_do_hoa_theo_tien_trinh() {
+        let counters = [
+            ("pid_42_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 5.0),
+            ("pid_42_luid_0x0_0x1_phys_0_eng_3_engtype_VideoDecode", 12.0),
+            ("pid_7_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 1.0),
+            ("khong ro", 9.0),
+        ]
+        .map(|(name, value)| (name.to_owned(), value));
+        let found = gpu_by_process(&counters);
+        assert_eq!((found.len(), found[&42], found[&7]), (2, 12.0, 1.0));
+    }
 
     fn sample(at: f64, usage: Option<f64>) -> Sample {
         Sample {

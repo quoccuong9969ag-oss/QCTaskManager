@@ -7,10 +7,25 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::core::HSTRING;
 
-/// `FileDescription` ở bảng ngôn ngữ đầu tiên. Ai cũng ghi được tên này, nên chỉ dùng để hiển thị.
+/// Ai cũng ghi được tên này vào file của mình, nên chỉ dùng để hiển thị.
 pub fn description(exe: &str) -> Option<String> {
-    let block = read(exe)?;
-    let query = |name: &str| query(&block, name);
+    field(&read(exe)?, "FileDescription")
+}
+
+/// Tên app và tên hãng, cũng chỉ để hiển thị.
+pub fn description_and_company(exe: &str) -> (Option<String>, Option<String>) {
+    match read(exe) {
+        Some(block) => (
+            field(&block, "FileDescription"),
+            field(&block, "CompanyName"),
+        ),
+        None => (None, None),
+    }
+}
+
+/// Một mục ở bảng ngôn ngữ đầu tiên.
+fn field(block: &[u64], field: &str) -> Option<String> {
+    let query = |name: &str| query(block, name);
     // SAFETY: các con trỏ trỏ vào `block` và chỉ được đọc trong độ dài Windows trả về.
     unsafe {
         let (table, length) = query(r"\VarFileInfo\Translation")?;
@@ -19,7 +34,7 @@ pub fn description(exe: &str) -> Option<String> {
         }
         let table = table.cast::<u16>();
         let (language, page) = (table.read_unaligned(), table.add(1).read_unaligned());
-        let name = format!(r"\StringFileInfo\{language:04x}{page:04x}\FileDescription");
+        let name = format!(r"\StringFileInfo\{language:04x}{page:04x}\{field}");
         let (text, length) = query(&name)?;
         let text = std::slice::from_raw_parts(text.cast::<u16>(), length);
         let text = String::from_utf16_lossy(text);
@@ -62,5 +77,7 @@ mod tests {
         let folder = crate::win::windows_folder().unwrap();
         assert!(description(&format!(r"{folder}\explorer.exe")).is_some());
         assert_eq!(description(r"C:\Khong co.exe"), None);
+        let (_, company) = super::description_and_company(&format!(r"{folder}\explorer.exe"));
+        assert!(company.unwrap().contains("Microsoft"));
     }
 }

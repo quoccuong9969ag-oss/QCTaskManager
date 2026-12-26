@@ -22,8 +22,44 @@ pub const SECTIONS: [(Section, &str); 3] = [
 #[derive(Clone, Debug)]
 pub struct Member {
     pub key: Key,
+    pub numbers: Numbers,
+}
+
+/// Số của cột phải bật riêng.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Meter {
+    /// Cột vừa bật, chưa đủ hai lần đọc.
+    #[default]
+    Waiting,
+    Unknown,
+    Value(f64),
+}
+
+impl Meter {
+    fn value(self) -> Option<f64> {
+        match self {
+            Meter::Value(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn add(self, other: Self) -> Self {
+        match (self, other) {
+            (Meter::Value(a), Meter::Value(b)) => Meter::Value(a + b),
+            (a, _) => a,
+        }
+    }
+}
+
+/// Các cột số của một dòng.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Numbers {
     pub private: u64,
     pub rates: Option<Rates>,
+    /// Byte mỗi giây.
+    pub network: Meter,
+    /// % của bộ phận bận nhất trong card đồ họa.
+    pub gpu: Meter,
 }
 
 /// Một app, gồm một hoặc nhiều tiến trình.
@@ -36,8 +72,7 @@ pub struct Item {
     /// Tên các dịch vụ bên trong, khi đây là tiến trình chứa dịch vụ.
     pub services: Option<Arc<str>>,
     pub section: Section,
-    pub private: u64,
-    pub rates: Option<Rates>,
+    pub numbers: Numbers,
     pub members: Vec<Member>,
 }
 
@@ -63,9 +98,20 @@ pub enum Column {
     Cpu,
     Memory,
     Transfer,
+    Network,
+    Gpu,
 }
 
-pub const COLUMNS: [Column; 4] = [Column::Name, Column::Cpu, Column::Memory, Column::Transfer];
+/// Các cột đang hiện. Ở chế độ Ít chi tiết hơn chỉ còn tên.
+pub fn columns(is_compact: bool, has_network: bool, has_gpu: bool) -> Vec<Column> {
+    if is_compact {
+        return vec![Column::Name];
+    }
+    let mut columns = vec![Column::Name, Column::Cpu, Column::Memory, Column::Transfer];
+    columns.extend(has_network.then_some(Column::Network));
+    columns.extend(has_gpu.then_some(Column::Gpu));
+    columns
+}
 
 /// Danh tính của một dòng, không đổi khi danh sách được sắp xếp lại.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -103,6 +149,8 @@ pub struct View {
     /// Chữ thường.
     pub search: String,
     pub open: HashSet<Arc<str>>,
+    /// Ít chi tiết hơn: chỉ các app có cửa sổ, không chia nhóm, không lọc theo ô tìm vì ô đó bị giấu.
+    pub is_compact: bool,
 }
 
 /// `titles` cùng thứ tự với `items`. `held` là vị trí các dòng ở lần trước: có thì giữ nguyên thứ tự
@@ -115,10 +163,13 @@ pub fn rows(
 ) -> Vec<Row> {
     let search = view.search.trim();
     let mut order: Vec<usize> = (0..items.len().min(titles.len()))
-        .filter(|&index| {
-            search.is_empty()
-                || titles[index].lower.contains(search)
-                || items[index].name.to_lowercase().contains(search)
+        .filter(|&index| match view.is_compact {
+            true => items[index].section == Section::App,
+            false => {
+                search.is_empty()
+                    || titles[index].lower.contains(search)
+                    || items[index].name.to_lowercase().contains(search)
+            }
         })
         .collect();
     let place = |id: Id| held.map(|held| held.get(&id).copied().unwrap_or(usize::MAX));
@@ -141,13 +192,8 @@ pub fn rows(
             .then_with(|| match view.sort {
                 Column::Name if view.descending => by_name().reverse(),
                 Column::Name => by_name(),
-                column => compare(
-                    column,
-                    (first.private, first.rates),
-                    (second.private, second.rates),
-                    view.descending,
-                )
-                .then_with(by_name),
+                column => compare(column, &first.numbers, &second.numbers, view.descending)
+                    .then_with(by_name),
             })
     });
 
@@ -160,13 +206,16 @@ pub fn rows(
         if count == 0 {
             continue;
         }
-        rows.push(Row {
-            id: Id::Header(section),
-            kind: Kind::Header { count },
-        });
+        if !view.is_compact {
+            rows.push(Row {
+                id: Id::Header(section),
+                kind: Kind::Header { count },
+            });
+        }
         for &item in inside {
             let app = &items[item];
-            let open = (app.members.len() > 1).then(|| view.open.contains(&app.key));
+            let can_open = app.members.len() > 1 && !view.is_compact;
+            let open = can_open.then(|| view.open.contains(&app.key));
             rows.push(Row {
                 id: Id::Group(app.key.clone()),
                 kind: Kind::Group { item, open },
@@ -179,10 +228,7 @@ pub fn rows(
                 let (a, b) = (&app.members[a], &app.members[b]);
                 place(Id::Member(a.key))
                     .cmp(&place(Id::Member(b.key)))
-                    .then_with(|| {
-                        let (a, b) = ((a.private, a.rates), (b.private, b.rates));
-                        compare(view.sort, a, b, view.descending)
-                    })
+                    .then_with(|| compare(view.sort, &a.numbers, &b.numbers, view.descending))
                     .then_with(|| a.key.pid.cmp(&b.key.pid))
             });
             rows.extend(members.into_iter().map(|member| Row {
@@ -195,17 +241,14 @@ pub fn rows(
 }
 
 /// So theo cột số. Dòng chưa có số luôn nằm cuối.
-fn compare(
-    column: Column,
-    a: (u64, Option<Rates>),
-    b: (u64, Option<Rates>),
-    descending: bool,
-) -> Ordering {
-    let value = |(private, rates): (u64, Option<Rates>)| match column {
+fn compare(column: Column, a: &Numbers, b: &Numbers, descending: bool) -> Ordering {
+    let value = |numbers: &Numbers| match column {
         Column::Name => None,
-        Column::Memory => Some(private as f64),
-        Column::Cpu => rates.map(|r| r.cpu),
-        Column::Transfer => rates.map(|r| r.read + r.written),
+        Column::Memory => Some(numbers.private as f64),
+        Column::Cpu => numbers.rates.map(|r| r.cpu),
+        Column::Transfer => numbers.rates.map(|r| r.read + r.written),
+        Column::Network => numbers.network.value(),
+        Column::Gpu => numbers.gpu.value(),
     };
     match (value(a), value(b)) {
         (Some(a), Some(b)) if descending => b.total_cmp(&a),
@@ -229,13 +272,18 @@ mod tests {
             path: None,
             services: None,
             section,
-            private: 0,
-            rates,
+            numbers: Numbers {
+                rates,
+                ..Numbers::default()
+            },
             members: (0..members)
                 .map(|pid| Member {
                     key: Key { pid, created: 1 },
-                    private: u64::from(pid),
-                    rates,
+                    numbers: Numbers {
+                        private: u64::from(pid),
+                        rates,
+                        ..Numbers::default()
+                    },
                 })
                 .collect(),
         }
@@ -247,7 +295,37 @@ mod tests {
             descending,
             search: String::new(),
             open: HashSet::new(),
+            is_compact: false,
         }
+    }
+
+    #[test]
+    fn it_chi_tiet_hon() {
+        let items = [
+            item("nen", Section::Background, None, 1),
+            item("b", Section::App, None, 3),
+            item("a", Section::App, None, 1),
+        ];
+        let mut view = view(Column::Name, false);
+        view.is_compact = true;
+        view.search = "khong co".to_owned();
+        view.open.insert("b".into());
+        assert_eq!(names(&items, &view, None), ["a", "b"]);
+        assert_eq!(columns(true, true, true), [Column::Name]);
+        assert_eq!(columns(false, false, true).len(), 5);
+    }
+
+    #[test]
+    fn cot_phai_bat_rieng() {
+        let [mut low, mut high, unknown] =
+            ["a", "b", "c"].map(|name| item(name, Section::App, None, 1));
+        low.numbers.network = Meter::Value(1.0);
+        high.numbers.network = Meter::Value(2.0).add(Meter::Value(3.0));
+        assert_eq!(high.numbers.network, Meter::Value(5.0));
+        assert_eq!(Meter::Unknown.add(Meter::Unknown), Meter::Unknown);
+        // Dòng chưa có số luôn nằm cuối.
+        let rows = names(&[unknown, low, high], &view(Column::Network, true), None);
+        assert_eq!(rows, ["[3]", "b", "a", "c"]);
     }
 
     fn names(items: &[Item], view: &View, held: Option<&HashMap<Id, usize>>) -> Vec<String> {

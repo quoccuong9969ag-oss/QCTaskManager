@@ -5,34 +5,25 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT};
-use windows::Win32::UI::Controls::WC_LISTVIEWW;
-use windows::core::w;
 
 use super::processes::{self, Selection};
 use super::table::{self, Column, Event, Line, Table};
-use super::{actions, list};
+use super::{actions, body};
 use crate::act::Target;
 use crate::model::details::{self, COLUMNS, Row};
 use crate::model::{Key, text, tree};
 use crate::read::worker::Details;
+use crate::read::worker::View;
 
 const HEADS: [Column; COLUMNS.len()] = [
-    column("Tên", 170, false),
-    column("PID", 60, true),
-    column("Trạng thái", 110, false),
-    column("Tên người dùng", 120, false),
-    column("CPU", 60, true),
-    column("RAM", 80, true),
-    column("Mô tả", 250, false),
+    Column::new("Tên", 170, false),
+    Column::new("PID", 60, true),
+    Column::new("Trạng thái", 110, false),
+    Column::new("Tên người dùng", 120, false),
+    Column::new("CPU", 60, true),
+    Column::new("RAM", 80, true),
+    Column::new("Mô tả", 250, false),
 ];
-
-const fn column(title: &'static str, width: i32, is_number: bool) -> Column {
-    Column {
-        title,
-        width,
-        is_number,
-    }
-}
 
 struct Shown {
     row: Row,
@@ -70,10 +61,8 @@ thread_local! {
     static ALL: RefCell<Vec<Row>> = const { RefCell::new(Vec::new()) };
 }
 
-pub fn create(window: HWND, id: usize, dpi: i32) -> windows::core::Result<HWND> {
-    let list = super::create_child(window, WC_LISTVIEWW, w!("Chi tiết"), list::style(), id)?;
+pub fn start(list: HWND, dpi: i32) {
     table::start(&TABLE, list, &HEADS, dpi);
-    Ok(list)
 }
 
 pub fn stop() {
@@ -103,7 +92,10 @@ pub fn rebuild() {
     }) else {
         return;
     };
-    let is_held = processes::should_hold(is_selected(), super::controls().map(|c| c.details));
+    let is_held = processes::should_hold(
+        is_selected(),
+        super::controls().map(|c| body(c, View::Details)),
+    );
     show(sort, descending, is_held.then_some(held));
 }
 

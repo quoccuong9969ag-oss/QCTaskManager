@@ -337,10 +337,21 @@ mod tests {
             .spawn()
             .unwrap();
         let mut parent = Sample(parent);
-        std::thread::sleep(Duration::from_secs(2));
-        let list = crate::read::process::Reader::new().read().unwrap();
+        // Máy đang bận thì cmd mở ping chậm.
+        let started = Instant::now();
+        let list = loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let list = crate::read::process::Reader::new().read().unwrap();
+            let tree = crate::model::tree::of(parent.target().key, &list.processes);
+            if tree
+                .iter()
+                .any(|process| process.name.eq_ignore_ascii_case("ping.exe"))
+            {
+                break list;
+            }
+            assert!(started.elapsed().as_secs() < 20, "không thấy ping");
+        };
         let tree = crate::model::tree::of(parent.target().key, &list.processes);
-        assert!(tree.iter().any(|process| &*process.name == "PING.EXE"));
         let targets: Vec<Target> = tree
             .iter()
             .map(|process| Target {

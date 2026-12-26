@@ -170,12 +170,13 @@ function Measure-Load($App) {
 $samples = New-Object Collections.ArrayList
 function Add-Sample($App, $What, $Value) { $null = $samples.Add([pscustomobject]@{ App = $App; What = $What; Value = $Value }) }
 
-# Tên tab đổi theo ngôn ngữ nên chọn theo vị trí. Chi tiết luôn đứng áp chót:
+# Tên tab đổi theo ngôn ngữ nên chọn theo vị trí, ba tab cuối đếm từ cuối lên:
 # Windows 10 có 7 tab, bản Server có 5 (không có Lịch sử ứng dụng và Khởi động).
-$tabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Chi tiết", -2))
+$tabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Người dùng", -3), @("Chi tiết", -2), @("Dịch vụ", -1))
+$startupTab = @("Khởi động", 3)
 
 # Các tab đã làm trong QCTaskManager, theo thứ tự hiện.
-$ownTabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Chi tiết", 2))
+$ownTabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Khởi động", 2), @("Người dùng", 3), @("Chi tiết", 4), @("Dịch vụ", 5))
 
 # Đang ở chế độ "Ít chi tiết hơn" thì không có tab: bấm nút mở rộng. Task Manager nhớ chế độ này khi đóng.
 function Expand-Taskmgr($Window) {
@@ -188,9 +189,15 @@ function Expand-Taskmgr($Window) {
     Start-Sleep -Seconds 3
 }
 
+function Get-TabBar($Window) { [Win]::Children($Window) | Where-Object { [Win]::ClassOf($_) -eq "SysTabControl32" } | Select-Object -First 1 }
+function Get-TabCount($Window) {
+    $bar = Get-TabBar $Window
+    if ($bar) { [int][Win]::SendMessage($bar, 0x1304, [IntPtr]::Zero, [IntPtr]::Zero) } else { 0 } # TCM_GETITEMCOUNT
+}
+
 function Select-Tab($Window, $Index) {
-    $bar = [Win]::Children($Window) | Where-Object { [Win]::ClassOf($_) -eq "SysTabControl32" } | Select-Object -First 1
-    $count = if ($bar) { [int][Win]::SendMessage($bar, 0x1304, [IntPtr]::Zero, [IntPtr]::Zero) } else { 0 } # TCM_GETITEMCOUNT
+    $bar = Get-TabBar $Window
+    $count = Get-TabCount $Window
     $isOwn = [Win]::ClassOf($Window) -eq "QCTaskManagerMain"
     if (-not $isOwn -and $count -notin 5, 7) {
         [Win]::Children($Window) | ForEach-Object { Write-Host "  $([Win]::ClassOf($_))" }
@@ -262,9 +269,15 @@ if ($LanDau) {
 } else {
     # Mở một lần không tính, để cả hai app đều ở tình trạng "mở lại" và Task Manager về tab Tiến trình.
     $warm = Open-App $taskmgr
-    try { Start-Sleep -Seconds 3; Expand-Taskmgr $warm.Window; Select-Tab $warm.Window 0; Start-Sleep -Seconds 1 } finally { Close-App $warm.Process }
-    $warm = Open-App $Exe; Close-App $warm.Process
-    $minutes = if ($ChiMo) { 2 } else { [math]::Ceiling($Runs * 8 * ($CpuSeconds + $SettleSeconds) / 60) }
+    try { Start-Sleep -Seconds 3; Expand-Taskmgr $warm.Window; Select-Tab $warm.Window 0; if ((Get-TabCount $warm.Window) -eq 7) { $tabs += , $startupTab }; Start-Sleep -Seconds 1 } finally { Close-App $warm.Process }
+    # QCTaskManager cũng nhớ tab cuối và chế độ Ít chi tiết hơn.
+    $warm = Open-App $Exe
+    try {
+        Start-Sleep -Seconds 1
+        if (-not [Win]::IsWindowVisible((Get-TabBar $warm.Window))) { $null = [Win]::SendMessage($warm.Window, 0x111, [IntPtr]111, [IntPtr]::Zero) }
+        Select-Tab $warm.Window 0
+    } finally { Close-App $warm.Process }
+    $minutes = if ($ChiMo) { 2 } else { [math]::Ceiling($Runs * ($tabs.Count + $ownTabs.Count + 2) * ($CpuSeconds + $SettleSeconds) / 60) }
     Write-Host "Đang đo, khoảng $minutes phút. Đừng dùng máy trong lúc này."
 }
 foreach ($run in 1..$Runs) {

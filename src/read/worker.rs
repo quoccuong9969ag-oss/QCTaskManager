@@ -1,5 +1,6 @@
 //! Luồng đọc: đọc theo nhịp rồi báo cho cửa sổ. Luồng giao diện không bao giờ tự đọc số liệu.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
@@ -10,17 +11,21 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Threading::IsProcessCritical;
 use windows::core::{BOOL, Result};
 
-use super::counters::Counters;
+use super::counters::{Counter, Counters, Query};
+use super::network::{self, Network};
 use super::path::{Finder, Found, Source};
 use super::performance::{self, Focus};
 use super::process::Reader;
+use super::session::{self, Session};
 use super::system;
 use super::user::Users;
-use super::{service, window};
+use super::{service, startup, window};
 use crate::model::details::{self, Status};
-use crate::model::list::{Item, Member, Section};
-use crate::model::performance::{Facts, Memory, Sample};
+use crate::model::list::{Item, Member, Meter, Numbers, Section};
+use crate::model::performance::{Facts, Memory, Sample, gpu_by_process};
 use crate::model::{self, CpuTimes, Key, Process, Snapshot, group};
+use crate::win::com::Com;
+use crate::win::elevation;
 use crate::win::event::Event;
 use crate::win::handle::Handle;
 
@@ -36,17 +41,79 @@ const SYSTEM_PID: u32 = 4;
 pub enum View {
     Processes,
     Performance,
+    Startup,
+    Users,
     Details,
+    Services,
 }
 
-const VIEWS: [View; 3] = [View::Processes, View::Performance, View::Details];
+/// Theo thứ tự hiện của các tab.
+pub const VIEWS: [View; 6] = [
+    View::Processes,
+    View::Performance,
+    View::Startup,
+    View::Users,
+    View::Details,
+    View::Services,
+];
 const FOCUSES: [Focus; 3] = [Focus::Other, Focus::Memory, Focus::Gpu];
+
+impl View {
+    /// Tab có số tính từ hai lần đọc danh sách tiến trình.
+    fn has_processes(self) -> bool {
+        matches!(self, View::Processes | View::Users | View::Details)
+    }
+
+    /// Thứ ít đổi thì không cần đọc theo tốc độ làm mới.
+    fn slowest_need(self) -> Duration {
+        Duration::from_secs(match self {
+            View::Startup => 10,
+            View::Services => 2,
+            _ => 0,
+        })
+    }
+}
+
+/// Phần thêm của tab Tiến trình. Không bật thì không đọc.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Extras {
+    /// Ít chi tiết hơn: không cần số của ổ đĩa.
+    pub is_compact: bool,
+    pub network: bool,
+    pub gpu: bool,
+}
+
+impl Extras {
+    fn pack(self) -> u8 {
+        u8::from(self.is_compact) | u8::from(self.network) << 1 | u8::from(self.gpu) << 2
+    }
+
+    fn unpack(bits: u8) -> Self {
+        Self {
+            is_compact: bits & 1 != 0,
+            network: bits & 2 != 0,
+            gpu: bits & 4 != 0,
+        }
+    }
+}
+
+/// Một người đang đăng nhập và phần máy mà app của họ đang dùng.
+#[derive(Clone, Debug)]
+pub struct User {
+    pub session: Session,
+    pub processes: usize,
+    pub private: u64,
+    pub rates: Option<model::Rates>,
+}
 
 /// Kết quả của một nhịp, theo tab đang mở lúc đọc.
 pub enum Data {
     Processes(Tick),
     Performance(Box<Sample>),
     Details(Details),
+    Startup(Vec<startup::Entry>),
+    Users(Vec<User>),
+    Services(Vec<service::Service>),
 }
 
 /// Một nhịp của tab Chi tiết.
@@ -78,31 +145,47 @@ struct Shared {
     /// Vị trí trong `VIEWS` và `FOCUSES`.
     view: AtomicU8,
     focus: AtomicU8,
+    extras: AtomicU8,
     /// Kết quả mới nhất chưa được lấy. Cửa sổ bận thì bản cũ bị thay, không dồn lại.
     latest: Mutex<Option<std::result::Result<Data, String>>>,
 }
 
-pub struct Worker(Arc<Shared>);
+pub struct Worker {
+    shared: Arc<Shared>,
+    thread: Option<thread::JoinHandle<()>>,
+    /// Từng bật cột Mạng.
+    has_used_network: Cell<bool>,
+}
 
 impl Worker {
     /// `notify` được gọi trên luồng đọc mỗi khi có kết quả mới.
-    pub fn start(interval: u32, notify: impl Fn() + Send + 'static) -> Result<Self> {
+    pub fn start(
+        interval: u32,
+        view: View,
+        extras: Extras,
+        notify: impl Fn() + Send + 'static,
+    ) -> Result<Self> {
         let shared = Arc::new(Shared {
             event: Event::new()?,
             interval: AtomicU32::new(interval),
             is_hidden: AtomicBool::new(false),
             is_closing: AtomicBool::new(false),
-            view: AtomicU8::new(View::Processes as u8),
+            view: AtomicU8::new(view as u8),
             focus: AtomicU8::new(Focus::Other as u8),
+            extras: AtomicU8::new(extras.pack()),
             latest: Mutex::new(None),
         });
         let for_thread = shared.clone();
-        thread::spawn(move || run(&for_thread, notify));
-        Ok(Self(shared))
+        let thread = thread::spawn(move || run(&for_thread, notify));
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+            has_used_network: Cell::new(extras.network),
+        })
     }
 
     pub fn take(&self) -> Option<std::result::Result<Data, String>> {
-        self.0
+        self.shared
             .latest
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -111,38 +194,54 @@ impl Worker {
 
     /// 0 là tạm dừng.
     pub fn set_interval(&self, interval: u32) {
-        self.0.interval.store(interval, Ordering::Relaxed);
-        self.0.event.wake();
+        self.shared.interval.store(interval, Ordering::Relaxed);
+        self.shared.event.wake();
     }
 
     pub fn set_hidden(&self, is_hidden: bool) {
-        if self.0.is_hidden.swap(is_hidden, Ordering::Relaxed) != is_hidden {
-            self.0.event.wake();
+        if self.shared.is_hidden.swap(is_hidden, Ordering::Relaxed) != is_hidden {
+            self.shared.event.wake();
         }
     }
 
     pub fn show(&self, view: View) {
-        if self.0.view.swap(view as u8, Ordering::Relaxed) != view as u8 {
-            self.0.event.wake();
+        if self.shared.view.swap(view as u8, Ordering::Relaxed) != view as u8 {
+            self.shared.event.wake();
         }
     }
 
     /// Mục đang mở trong tab Hiệu năng.
     pub fn focus(&self, focus: Focus) {
-        if self.0.focus.swap(focus as u8, Ordering::Relaxed) != focus as u8 {
-            self.0.event.wake();
+        if self.shared.focus.swap(focus as u8, Ordering::Relaxed) != focus as u8 {
+            self.shared.event.wake();
+        }
+    }
+
+    pub fn set_extras(&self, extras: Extras) {
+        if extras.network {
+            self.has_used_network.set(true);
+        }
+        let bits = extras.pack();
+        if self.shared.extras.swap(bits, Ordering::Relaxed) != bits {
+            self.shared.event.wake();
         }
     }
 
     pub fn refresh(&self) {
-        self.0.event.wake();
+        self.shared.event.wake();
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.0.is_closing.store(true, Ordering::Relaxed);
-        self.0.event.wake();
+        self.shared.is_closing.store(true, Ordering::Relaxed);
+        self.shared.event.wake();
+        // Phiên ETW sống ngoài app, nên phải chờ luồng đọc dừng phiên rồi mới được thoát.
+        if self.has_used_network.get()
+            && let Some(thread) = self.thread.take()
+        {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -162,6 +261,7 @@ fn run(shared: &Shared, notify: impl Fn()) {
         source.show(
             VIEWS[usize::from(shared.view.load(Ordering::Relaxed)) % VIEWS.len()],
             FOCUSES[usize::from(shared.focus.load(Ordering::Relaxed)) % FOCUSES.len()],
+            Extras::unpack(shared.extras.load(Ordering::Relaxed)),
         );
         let started = Instant::now();
         let tick = source.read(expected);
@@ -170,10 +270,15 @@ fn run(shared: &Shared, notify: impl Fn()) {
         let is_opened = source.open_counters();
         let interval = shared.interval.load(Ordering::Relaxed);
         let next = match (source.reads, interval) {
-            (1, _) => Some(SECOND_READ),
+            (1, _) if source.view.has_processes() || source.view == View::Performance => {
+                Some(SECOND_READ)
+            }
             _ if source.is_waiting() => Some(SECOND_READ),
             (_, 0) => None,
-            (_, interval) => Some(Duration::from_millis(interval.into())),
+            (_, interval) => {
+                let interval = Duration::from_millis(interval.into());
+                Some(interval.max(source.view.slowest_need()))
+            }
         };
         expected = next.unwrap_or(SECOND_READ);
         let is_woken = match next {
@@ -209,6 +314,14 @@ struct SourceOfTicks {
     finder: Option<Finder>,
     counters: Option<Counters>,
     has_opened_counters: bool,
+    extras: Extras,
+    /// `Some(None)` là đã thử mở mà không được.
+    network: Option<Option<Network>>,
+    gpu: Option<Option<GpuShares>>,
+    /// Bật khi mở tab Khởi động lần đầu, giữ tới khi luồng đọc dừng.
+    com: Option<Com>,
+    is_elevated: bool,
+    has_cleaned: bool,
     before: Option<(Snapshot, Option<CpuTimes>)>,
     known: HashMap<Key, Info>,
     services: HashMap<u32, Services>,
@@ -222,6 +335,53 @@ struct SourceOfTicks {
     performance: Option<performance::Reader>,
     /// Số lần đọc từ khi mở, hiện lại cửa sổ hoặc đổi tab.
     reads: u32,
+}
+
+/// Card đồ họa theo tiến trình. Có rất nhiều bộ đếm con nên chỉ mở khi bật cột.
+struct GpuShares {
+    query: Query,
+    engines: Counter,
+    reads: u32,
+}
+
+impl GpuShares {
+    fn new() -> Option<Self> {
+        let query = Query::new()?;
+        let engines = query.add(r"\GPU Engine(*)\Utilization Percentage")?;
+        query.collect();
+        Some(Self {
+            query,
+            engines,
+            reads: 0,
+        })
+    }
+
+    fn read(&mut self) -> Option<HashMap<u32, f64>> {
+        self.reads += 1;
+        let values = self
+            .query
+            .collect()
+            .then(|| self.query.values(self.engines))?;
+        Some(gpu_by_process(&values?))
+    }
+}
+
+/// Số của một cột phải bật riêng, cho mọi tiến trình trong một nhịp.
+enum Shares {
+    Waiting,
+    Unknown,
+    /// Tiến trình không có ở đây là 0.
+    Known(HashMap<u32, f64>),
+}
+
+impl Shares {
+    fn of(&self, pid: u32) -> Meter {
+        match self {
+            Shares::Waiting => Meter::Waiting,
+            Shares::Unknown => Meter::Unknown,
+            Shares::Known(values) => Meter::Value(values.get(&pid).copied().unwrap_or(0.0)),
+        }
+    }
 }
 
 struct Services {
@@ -238,6 +398,12 @@ impl SourceOfTicks {
             finder: None,
             counters: None,
             has_opened_counters: false,
+            extras: Extras::default(),
+            network: None,
+            gpu: None,
+            com: None,
+            is_elevated: elevation::is_elevated().unwrap_or(false),
+            has_cleaned: false,
             before: None,
             known: HashMap::new(),
             services: HashMap::new(),
@@ -255,21 +421,41 @@ impl SourceOfTicks {
     fn forget(&mut self) {
         self.before = None;
         self.performance = None;
+        self.network = None;
+        self.gpu = None;
         self.reads = 0;
     }
 
     /// Đổi tab thì đóng bộ đếm của tab cũ.
-    fn show(&mut self, view: View, focus: Focus) {
+    fn show(&mut self, view: View, focus: Focus, extras: Extras) {
         if self.view != view {
             self.view = view;
             self.counters = None;
             self.has_opened_counters = false;
             self.performance = None;
             self.reads = 0;
-            if view == View::Performance {
+            if !view.has_processes() {
                 // Tab này không đọc tiến trình, nên khi quay lại phải đo từ đầu.
                 self.before = None;
             }
+        }
+        self.extras = match view {
+            View::Processes if extras.is_compact => Extras {
+                is_compact: true,
+                ..Extras::default()
+            },
+            View::Processes => extras,
+            _ => Extras::default(),
+        };
+        if self.extras.is_compact {
+            self.counters = None;
+            self.has_opened_counters = false;
+        }
+        if !self.extras.network {
+            self.network = None;
+        }
+        if !self.extras.gpu {
+            self.gpu = None;
         }
         if view == View::Performance {
             let facts = self
@@ -294,12 +480,29 @@ impl SourceOfTicks {
         if let Some(performance) = &mut self.performance {
             return performance.open();
         }
-        let is_due = self.view == View::Processes && self.reads >= 2 && !self.has_opened_counters;
-        if is_due {
+        if self.view != View::Processes || self.reads < 2 {
+            return false;
+        }
+        if self.is_elevated && !self.has_cleaned {
+            // App từng bị tắt ngang khi đang bật cột Mạng thì phiên cũ vẫn còn.
+            self.has_cleaned = true;
+            network::clean();
+        }
+        let mut is_opened = false;
+        if !self.extras.is_compact && !self.has_opened_counters {
             self.has_opened_counters = true;
             self.counters = Counters::new();
+            is_opened = true;
         }
-        is_due
+        if self.extras.network && self.network.is_none() {
+            self.network = Some(Network::start());
+            is_opened = true;
+        }
+        if self.extras.gpu && self.gpu.is_none() {
+            self.gpu = Some(GpuShares::new());
+            is_opened = true;
+        }
+        is_opened
     }
 
     fn read(&mut self, interval: Duration) -> std::result::Result<Data, String> {
@@ -307,12 +510,28 @@ impl SourceOfTicks {
             self.reads = self.reads.saturating_add(1);
             return Ok(Data::Performance(Box::new(performance.read())));
         }
+        match self.view {
+            View::Startup => {
+                self.reads = self.reads.saturating_add(1);
+                return Ok(Data::Startup(startup::find(
+                    self.com.get_or_insert_with(Com::start),
+                )));
+            }
+            View::Services => {
+                self.reads = self.reads.saturating_add(1);
+                return match service::all() {
+                    Ok(list) => Ok(Data::Services(list)),
+                    Err(error) => Err(error.message()),
+                };
+            }
+            _ => {}
+        }
         let snapshot = self.reader.read()?;
         let times = system::cpu_times().ok();
         self.reads = self.reads.saturating_add(1);
         // Lần đầu chỉ lấy tên và RAM để danh sách hiện ngay; đường dẫn và dịch vụ đọc ở lần sau.
         let is_first = self.finder.is_none() && self.reads == 1;
-        if !is_first {
+        if !is_first && self.view != View::Users {
             self.read_services();
             self.learn(&snapshot.processes);
         }
@@ -328,6 +547,12 @@ impl SourceOfTicks {
                 memory: system::memory().ok(),
             }));
         }
+        if self.view == View::Users {
+            let sessions = session::all().map_err(|error| error.message())?;
+            let users = users(sessions, &snapshot.processes, &rates);
+            self.before = Some((snapshot, times));
+            return Ok(Data::Users(users));
+        }
         let cpu = self
             .before
             .as_ref()
@@ -338,7 +563,22 @@ impl SourceOfTicks {
             let disks = counters.read().disks?;
             disks.iter().map(|disk| disk.busy).reduce(f64::max)
         });
-        let items = self.items(&snapshot.processes, &rates);
+        let network = match &mut self.network {
+            None => Shares::Waiting,
+            Some(None) => Shares::Unknown,
+            Some(Some(network)) => Shares::Known(network.take()),
+        };
+        let gpu = match &mut self.gpu {
+            None => Shares::Waiting,
+            Some(None) => Shares::Unknown,
+            Some(Some(gpu)) => match gpu.read() {
+                Some(values) => Shares::Known(values),
+                // Bộ đếm này cần hai lần đọc.
+                None if gpu.reads < 2 => Shares::Waiting,
+                None => Shares::Unknown,
+            },
+        };
+        let items = self.items(&snapshot.processes, &rates, &network, &gpu);
         let processes = snapshot.processes.len();
         self.before = Some((snapshot, times));
         Ok(Data::Processes(Tick {
@@ -435,7 +675,13 @@ impl SourceOfTicks {
             .collect();
     }
 
-    fn items(&self, processes: &[Process], rates: &[Option<model::Rates>]) -> Vec<Item> {
+    fn items(
+        &self,
+        processes: &[Process],
+        rates: &[Option<model::Rates>],
+        network: &Shares,
+        gpu: &Shares,
+    ) -> Vec<Item> {
         let keys: Vec<Arc<str>> = processes
             .iter()
             .map(|process| match self.known.get(&process.key) {
@@ -458,6 +704,23 @@ impl SourceOfTicks {
                     .members
                     .iter()
                     .any(|&index| with_window.binary_search(&processes[index].key.pid).is_ok());
+                let members: Vec<Member> = group
+                    .members
+                    .iter()
+                    .map(|&index| Member {
+                        key: processes[index].key,
+                        numbers: Numbers {
+                            private: processes[index].private,
+                            rates: rates[index],
+                            network: network.of(processes[index].key.pid),
+                            gpu: gpu.of(processes[index].key.pid),
+                        },
+                    })
+                    .collect();
+                let total = |of: fn(&Numbers) -> Meter| {
+                    let meters = members.iter().map(|member| of(&member.numbers));
+                    meters.reduce(Meter::add).unwrap_or_default()
+                };
                 let is_windows = info.map_or(first.session == 0, |info| info.is_windows);
                 Some(Item {
                     key: keys[group.members[0]].clone(),
@@ -472,21 +735,47 @@ impl SourceOfTicks {
                         (false, true) => Section::Windows,
                         (false, false) => Section::Background,
                     },
-                    private: group.private,
-                    rates: group.rates,
-                    members: group
-                        .members
-                        .iter()
-                        .map(|&index| Member {
-                            key: processes[index].key,
-                            private: processes[index].private,
-                            rates: rates[index],
-                        })
-                        .collect(),
+                    numbers: Numbers {
+                        private: group.private,
+                        rates: group.rates,
+                        network: total(|numbers| numbers.network),
+                        gpu: total(|numbers| numbers.gpu),
+                    },
+                    members,
                 })
             })
             .collect()
     }
+}
+
+/// Cộng phần máy mà các tiến trình trong phiên của từng người đang dùng.
+fn users(
+    sessions: Vec<Session>,
+    processes: &[Process],
+    rates: &[Option<model::Rates>],
+) -> Vec<User> {
+    sessions
+        .into_iter()
+        .map(|session| {
+            let mut user = User {
+                processes: 0,
+                private: 0,
+                rates: None,
+                session,
+            };
+            for (process, rates) in processes.iter().zip(rates) {
+                if process.session != user.session.id {
+                    continue;
+                }
+                user.processes += 1;
+                user.private += process.private;
+                if let Some(rates) = rates {
+                    user.rates.get_or_insert_default().cpu += rates.cpu;
+                }
+            }
+            user
+        })
+        .collect()
 }
 
 /// Tiến trình của Windows: Windows tự nhận là không được đóng, hoặc file nằm trong thư mục Windows và
@@ -532,7 +821,7 @@ mod tests {
     #[test]
     fn moi_tab_doc_thu_cua_no() {
         let (send, ready) = mpsc::channel();
-        let worker = Worker::start(500, move || {
+        let worker = Worker::start(500, View::Processes, Extras::default(), move || {
             let _ = send.send(());
         })
         .unwrap();
@@ -571,21 +860,72 @@ mod tests {
             }
         }
         assert!(wait(&worker, &ready).cpu.is_some());
+
+        worker.show(View::Users);
+        let users = loop {
+            if let Data::Users(users) = next(&worker, &ready) {
+                break users;
+            }
+        };
+        if session::own().is_some_and(|own| own != 0) {
+            assert!(
+                users
+                    .iter()
+                    .any(|user| user.processes > 0 && user.private > 0)
+            );
+        }
+        worker.show(View::Services);
+        while !matches!(next(&worker, &ready), Data::Services(list) if list.len() > 50) {}
+        worker.show(View::Startup);
+        while !matches!(next(&worker, &ready), Data::Startup(_)) {}
+    }
+
+    #[test]
+    fn cot_card_do_hoa_chi_doc_khi_bat() {
+        let (send, ready) = mpsc::channel();
+        let worker = Worker::start(500, View::Processes, Extras::default(), move || {
+            let _ = send.send(());
+        })
+        .unwrap();
+        let gpu = |tick: &Tick| tick.items[0].numbers.gpu;
+        for _ in 0..4 {
+            assert_eq!(gpu(&wait(&worker, &ready)), Meter::Waiting);
+        }
+        worker.set_extras(Extras {
+            gpu: true,
+            ..Extras::default()
+        });
+        // Máy không có card đồ họa thì báo không đọc được, không báo 0.
+        let started = Instant::now();
+        while gpu(&wait(&worker, &ready)) == Meter::Waiting {
+            assert!(started.elapsed().as_secs() < 20);
+        }
+        worker.set_extras(Extras {
+            is_compact: true,
+            ..Extras::default()
+        });
+        loop {
+            let tick = wait(&worker, &ready);
+            if tick.is_disk_loading {
+                assert_eq!(gpu(&tick), Meter::Waiting);
+                break;
+            }
+        }
     }
 
     #[test]
     fn hai_nhip_dau_va_thu_nho() {
         let (send, ready) = mpsc::channel();
-        let worker = Worker::start(500, move || {
+        let worker = Worker::start(500, View::Processes, Extras::default(), move || {
             let _ = send.send(());
         })
         .unwrap();
         let first = wait(&worker, &ready);
         assert!(first.processes > 10 && first.cpu.is_none());
-        assert!(first.items.iter().all(|item| item.rates.is_none()));
+        assert!(first.items.iter().all(|item| item.numbers.rates.is_none()));
         let second = wait(&worker, &ready);
         assert!(second.cpu.is_some() && second.is_disk_loading);
-        assert!(second.items.iter().any(|item| item.rates.is_some()));
+        assert!(second.items.iter().any(|item| item.numbers.rates.is_some()));
         assert!(second.items.iter().any(|i| i.section == Section::Windows));
         let third = wait(&worker, &ready);
         assert!(!third.is_disk_loading && third.disk.is_some());
@@ -604,7 +944,7 @@ mod tests {
     #[test]
     fn tam_dung_va_lam_moi() {
         let (send, ready) = mpsc::channel();
-        let worker = Worker::start(0, move || {
+        let worker = Worker::start(0, View::Processes, Extras::default(), move || {
             let _ = send.send(());
         })
         .unwrap();
