@@ -6,6 +6,7 @@ using System; using System.Runtime.InteropServices;
 public static class Ui {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr a, IntPtr b);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr a, string b);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr a, System.Text.StringBuilder b);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr w, int id);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w, int command);
@@ -97,6 +98,41 @@ try {
     Assert "Luồng không tăng dần" ($after.Threads -le $before.Threads + 2) "$($before.Threads) thành $($after.Threads)"
     Assert "GDI và USER không tăng dần" ($after.Gdi -le $before.Gdi + 3 -and $after.User -le $before.User + 3) "GDI $($before.Gdi) thành $($after.Gdi), USER $($before.User) thành $($after.User)"
     Assert "RAM không tăng dần" ($after.Ram -le $before.Ram + 1) "$($before.Ram) thành $($after.Ram) MB"
+
+    # Đổi tab 100 lần: không sót bộ đếm, luồng hay đối tượng vẽ.
+    $tab = [Ui]::GetDlgItem($window, 104)
+    function Show-Tab($Index) { $null = [Ui]::SendMessage($tab, 0x1330, [IntPtr]$Index, $none) } # TCM_SETCURFOCUS
+    function Use-Tabs($Times) { foreach ($index in 1..$Times) { Show-Tab ($index % 3); Start-Sleep -Milliseconds 120 }; Show-Tab 0; Start-Sleep -Seconds 1 }
+    Use-Tabs 15
+    $before = Read-Use
+    Use-Tabs 100
+    $after = Read-Use
+    Write-Host "Trước: $before"; Write-Host "Sau:   $after"
+    Assert "Đổi tab 100 lần không sót gì" ($after.Handles -le $before.Handles + 10 -and $after.Threads -le $before.Threads + 2 -and $after.Gdi -le $before.Gdi + 3 -and $after.User -le $before.User + 3 -and $after.Ram -le $before.Ram + 1) "handle $($before.Handles) thành $($after.Handles), RAM $($before.Ram) thành $($after.Ram) MB"
+    $slowest = Measure-Slowest 12 { param($index) Show-Tab ($index % 3) }
+    Assert "Đổi tab, lần chậm nhất dưới 50 ms" ($slowest -lt 50) "$slowest ms"
+    Command 211
+
+    Show-Tab 1; Start-Sleep -Seconds 4
+    $pane = [Ui]::GetDlgItem($window, 106)
+    function Read-Pane { $text = New-Object Text.StringBuilder 2000; $null = [Ui]::SendMessage($pane, 0xD, [IntPtr]2000, $text); $text.ToString() }
+    $text = Read-Pane
+    Assert "Tab Hiệu năng có số CPU" ($text -match "^CPU \d+%.*Mức dùng: \d+%; Tốc độ: [\d,]+ GHz" -and $text -notmatch "Không đọc được") $text
+    $null = [Ui]::SendMessage($pane, 0x100, [IntPtr]0x28, $none); Start-Sleep -Seconds 2
+    $text = Read-Pane
+    Assert "Mục RAM có đủ số" ($text -match "^RAM .*Bộ nhớ đệm: [\d,]+ GB" -and $text -notmatch "Không đọc được") $text
+    $null = [Ui]::SendMessage($pane, 0x100, [IntPtr]0x28, $none); Start-Sleep -Seconds 2
+    $text = Read-Pane
+    Assert "Mục ổ đĩa có đủ số" ($text -match "^Ổ đĩa 0 .*Tốc độ ghi: " -and $text -notmatch "Tốc độ ghi: Không") $text
+
+    Show-Tab 2; Start-Sleep -Seconds 2
+    $details = [Ui]::GetDlgItem($window, 107)
+    function Count-Details { [int][Ui]::SendMessage($details, 0x1004, $none, $none) }
+    Assert "Tab Chi tiết: mỗi tiến trình một dòng" ((Count-Details) -ge 250) "$(Count-Details) dòng"
+    Find-Text "ping"
+    Assert "Tìm trong tab Chi tiết" ((Count-Details) -ge 200 -and (Count-Details) -lt 210) "$(Count-Details) dòng"
+    Find-Text ""
+    Show-Tab 0; Start-Sleep -Seconds 1
 
     # Tiến trình thoát thì phải mất khỏi danh sách.
     Command 204; $many = Count

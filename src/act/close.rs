@@ -304,6 +304,57 @@ mod tests {
     }
 
     #[test]
+    fn doi_muc_uu_tien_va_nhan_cpu() {
+        use crate::act::tune::{self, Failure, PRIORITIES};
+        let sample = Sample::without_window();
+        let target = sample.target();
+        for (index, (class, name)) in PRIORITIES.into_iter().enumerate() {
+            assert_eq!(tune::set_priority(&target, class), Ok(()), "{name}");
+            assert_eq!(tune::priority(&target), Some(index), "{name}");
+        }
+        let (own, system) = tune::affinity(&target).unwrap();
+        assert_eq!(own, system);
+        assert_eq!(tune::set_affinity(&target, 1), Ok(()));
+        assert_eq!(tune::affinity(&target), Ok((1, system)));
+        // Phải chọn ít nhất một nhân.
+        assert_eq!(tune::set_affinity(&target, 0), Err(Failure::Failed));
+        let own = Target {
+            key: Key {
+                pid: std::process::id(),
+                created: 0,
+            },
+            ..target
+        };
+        let refused = Err(Failure::Refused(Refusal::Own));
+        assert_eq!(tune::set_priority(&own, PRIORITIES[0].0), refused);
+        assert_eq!(tune::set_affinity(&own, 1), refused);
+    }
+
+    #[test]
+    fn dong_ca_cay_tien_trinh() {
+        let parent = Command::new("cmd")
+            .args(["/c", "ping -n 60 127.0.0.1 >nul"])
+            .spawn()
+            .unwrap();
+        let mut parent = Sample(parent);
+        std::thread::sleep(Duration::from_secs(2));
+        let list = crate::read::process::Reader::new().read().unwrap();
+        let tree = crate::model::tree::of(parent.target().key, &list.processes);
+        assert!(tree.iter().any(|process| &*process.name == "PING.EXE"));
+        let targets: Vec<Target> = tree
+            .iter()
+            .map(|process| Target {
+                key: process.key,
+                name: process.name.clone(),
+                path: None,
+            })
+            .collect();
+        assert_eq!(force(&targets), Ok(Outcome::Closed));
+        assert!(!parent.is_running());
+        assert_eq!(check(&targets), Err(Refusal::Gone));
+    }
+
+    #[test]
     fn pid_dung_lai_thi_khong_dong() {
         let mut sample = Sample::without_window();
         let mut wrong_time = sample.target();
