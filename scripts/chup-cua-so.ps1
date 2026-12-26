@@ -18,9 +18,14 @@ try {
     Start-Sleep -Seconds 3
     $app.Refresh()
     if ($app.MainWindowTitle -ne "QCTaskManager") { throw "Cửa sổ lạ: '$($app.MainWindowTitle)'" }
-    foreach ($tab in 0..2) {
-    $null = [Native]::SendMessage([Native]::GetDlgItem($app.MainWindowHandle, 104), 0x1330, [IntPtr]$tab, [IntPtr]::Zero) # TCM_SETCURFOCUS
-    Start-Sleep -Seconds 5
+    # Sáu tab, rồi chế độ Ít chi tiết hơn.
+    foreach ($tab in 0..6) {
+    if ($tab -eq 6) {
+        $null = [Native]::SendMessage($app.MainWindowHandle, 0x111, [IntPtr]111, [IntPtr]::Zero) # Nút Ít chi tiết hơn
+    } else {
+        $null = [Native]::SendMessage([Native]::GetDlgItem($app.MainWindowHandle, 104), 0x1330, [IntPtr]$tab, [IntPtr]::Zero) # TCM_SETCURFOCUS
+    }
+    Start-Sleep -Seconds $(if ($tab -lt 2) { 5 } else { 2 })
     $r = New-Object Native+Rect
     [Native]::GetWindowRect($app.MainWindowHandle, [ref]$r) | Out-Null
     $image = New-Object Drawing.Bitmap ($r.Right - $r.Left), ($r.Bottom - $r.Top)
@@ -30,6 +35,9 @@ try {
     $canvas.ReleaseHdc($dc)
     $image.Save((Join-Path (Resolve-Path $Out).Path "cua-so-$tab.png"))
     }
+    # Lần mở sau phải bắt đầu ở chế độ đầy đủ, tab Tiến trình.
+    $null = [Native]::SendMessage($app.MainWindowHandle, 0x111, [IntPtr]111, [IntPtr]::Zero)
+    $null = [Native]::SendMessage([Native]::GetDlgItem($app.MainWindowHandle, 104), 0x1330, [IntPtr]::Zero, [IntPtr]::Zero)
     if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(5000)) { throw "App không đóng khi bấm X" }
     if ($app.ExitCode -ne 0) { throw "Mã thoát $($app.ExitCode)" }
 } finally {

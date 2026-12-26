@@ -1,5 +1,13 @@
 # Thay đổi
 
+## 0.6.0
+- Tab Khởi động: xem, tắt và bật app tự chạy khi đăng nhập. Chưa gồm app cài từ Microsoft Store.
+- Tab Dịch vụ: xem, chạy, dừng và khởi động lại dịch vụ. App luôn hỏi trước, kể tên dịch vụ sẽ dừng theo và không đổi kiểu khởi động.
+- Tab Người dùng: ai đang đăng nhập, app của họ dùng bao nhiêu CPU, RAM; ngắt kết nối hoặc đăng xuất.
+- Nút Ít chi tiết hơn: cửa sổ nhỏ chỉ có các app đang mở và nút Đóng app.
+- Thực đơn Xem có thêm hai cột cho từng app: Mạng (cần quyền quản trị) và Card đồ họa. Mặc định tắt, khi tắt thì app không đọc phần này.
+- App nhớ tab mở lần cuối, cỡ cửa sổ, cột đã bật và mục Luôn ở trên cùng.
+
 ## 0.5.0
 - Tab Hiệu năng: biểu đồ 60 giây của CPU, RAM, từng ổ đĩa (ghi rõ SSD hay HDD), card mạng và card đồ họa.
 - Tab Chi tiết: mỗi tiến trình một dòng, có trạng thái, tên người dùng và mô tả.

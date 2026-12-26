@@ -1,6 +1,7 @@
 //! Đổi số thành chữ và mức tô màu cho các cột.
 
 use super::Rates;
+use super::list::Meter;
 
 const MB: f64 = 1024.0 * 1024.0;
 pub const WAITING: &str = "…";
@@ -67,6 +68,23 @@ pub fn bit_rate(bytes: f64) -> String {
     }
 }
 
+fn meter(meter: Meter, show: impl Fn(f64) -> String) -> String {
+    match meter {
+        Meter::Waiting => WAITING.to_owned(),
+        Meter::Unknown => UNKNOWN.to_owned(),
+        Meter::Value(value) => show(value),
+    }
+}
+
+pub fn network(speed: Meter) -> String {
+    meter(speed, bit_rate)
+}
+
+/// Các tiến trình cùng app có thể dùng các bộ phận khác nhau nên tổng có thể quá 100.
+pub fn gpu(share: Meter) -> String {
+    meter(share, |value| format!("{}%", decimal(value.min(100.0))))
+}
+
 /// Phần trăm của cả máy ở đầu cột.
 pub fn percent(value: Option<f64>) -> String {
     value.map_or(UNKNOWN.to_owned(), |v| {
@@ -99,6 +117,21 @@ pub fn transfer_level(rates: Option<Rates>) -> usize {
     level(mb, [0.1, 1.0, 10.0, 50.0])
 }
 
+/// Từ 0,1 Mbps tới 100 Mbps.
+pub fn network_level(speed: Meter) -> usize {
+    match speed {
+        Meter::Value(bytes) => level(bytes * 8.0 / 1e6, [0.1, 1.0, 10.0, 100.0]),
+        _ => 0,
+    }
+}
+
+pub fn gpu_level(share: Meter) -> usize {
+    match share {
+        Meter::Value(value) => level(value, [1.0, 10.0, 30.0, 70.0]),
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +160,13 @@ mod tests {
         assert_eq!(bit_rate(1_250_000.0), "10 Mbps");
         assert_eq!(percent(Some(33.6)), "34%");
         assert_eq!(percent(None), UNKNOWN);
+        assert_eq!(network(Meter::Value(1000.0)), "8 Kbps");
+        assert_eq!(network(Meter::Unknown), UNKNOWN);
+        assert_eq!(gpu(Meter::Value(130.0)), "100%");
+        assert_eq!(
+            (network_level(Meter::Value(2e6)), gpu_level(Meter::Waiting)),
+            (3, 0)
+        );
     }
 
     #[test]

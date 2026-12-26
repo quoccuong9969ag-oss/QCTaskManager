@@ -27,6 +27,11 @@ jobs:
       - run: cargo test --locked --target $env:TARGET
       - name: Khởi động lại Explorer thật
         run: cargo test --locked --target $env:TARGET khoi_dong_lai_that -- --ignored --nocapture
+      - name: Dừng và chạy dịch vụ thật
+        run: cargo test --locked --target $env:TARGET dung_va_chay_that -- --ignored --nocapture
+      - name: Đối chiếu app khởi động với Task Manager
+        shell: powershell
+        run: ./scripts/doi-chieu-khoi-dong.ps1
 
   build:
     # Task Manager của bản 2022 cùng giao diện với Windows 10; bản mới hơn có giao diện của Windows 11.
@@ -55,6 +60,8 @@ jobs:
           }
       - name: Thử tab Tiến trình
         run: ./scripts/thu-giao-dien.ps1
+      - name: Thử các tab Khởi động, Người dùng, Dịch vụ và phần app nhớ
+        run: ./scripts/thu-tab-khac.ps1
       - name: Thử đóng app và chạy lệnh
         run: ./scripts/thu-dong-app.ps1
       - name: Xuất số liệu

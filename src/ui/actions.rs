@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::processes::{self, Selection};
-use super::{Controls, WM_ACTION, dialogs, process_details};
+use super::{Controls, WM_ACTION, dialogs, process_details, services, startup, users};
 use crate::act::close::{self, Outcome};
 use crate::act::tune::{self, Failure, PRIORITIES};
 use crate::act::{Refusal, check, explorer, run};
@@ -35,12 +35,79 @@ const ID_TREE: usize = 7;
 const ID_CPUS: usize = 8;
 const ID_PRIORITY: usize = 20;
 
+/// Trạng thái của nút ở góc phải dưới.
+pub struct Button {
+    pub text: PCWSTR,
+    pub is_enabled: bool,
+    /// Vì sao nút bị khóa.
+    pub note: Option<&'static str>,
+}
+
+impl Button {
+    /// Chưa chọn dòng nào.
+    pub fn off(text: PCWSTR) -> Self {
+        Self {
+            text,
+            is_enabled: false,
+            note: None,
+        }
+    }
+}
+
+/// Một dòng trong thực đơn chuột phải.
+pub struct Choice {
+    id: usize,
+    text: PCWSTR,
+    is_enabled: bool,
+}
+
+impl Choice {
+    /// Đường kẻ ngang.
+    pub const LINE: Self = Self {
+        id: 0,
+        text: PCWSTR::null(),
+        is_enabled: false,
+    };
+
+    pub fn new(id: usize, text: PCWSTR, is_enabled: bool) -> Self {
+        Self {
+            id,
+            text,
+            is_enabled,
+        }
+    }
+}
+
+/// Mở thực đơn và chờ chọn. Trả về 0 khi không chọn gì.
+pub fn popup(window: HWND, place: POINT, choices: &[Choice]) -> usize {
+    // SAFETY: thực đơn do ta tạo và huỷ ở đây; chữ là chuỗi tĩnh.
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return 0;
+        };
+        for choice in choices {
+            let flags = match (choice.id, choice.is_enabled) {
+                (0, _) => MF_SEPARATOR,
+                (_, true) => MF_ENABLED,
+                (_, false) => MF_GRAYED,
+            };
+            let _ = AppendMenuW(menu, flags, choice.id, choice.text);
+        }
+        let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
+        let chosen = TrackPopupMenu(menu, flags, place.x, place.y, None, window, None);
+        let _ = DestroyMenu(menu);
+        chosen.0 as usize
+    }
+}
+
 /// Kết quả của một việc chạy ở luồng riêng.
-enum Done {
+pub enum Done {
     Ask(Selection, Result<Outcome, Refusal>),
     Force(Selection, Result<Outcome, Refusal>),
     Explorer(Result<(), explorer::Failure>),
     Run(Result<(), run::Failure>),
+    /// Đổi app khởi động, dịch vụ hoặc phiên người dùng: câu báo xong hoặc câu báo lỗi.
+    Change(Result<String, String>),
     /// Mở lại app với quyền quản trị.
     Elevate(Result<(), run::Failure>),
 }
@@ -72,11 +139,48 @@ fn spawn(window: HWND, work: impl FnOnce() -> Done + Send + 'static) {
     });
 }
 
+pub fn is_busy() -> bool {
+    IS_BUSY.get()
+}
+
+/// Làm một việc ở luồng riêng, khóa nút tới khi xong. Đang bận việc khác thì bỏ qua.
+pub fn start(controls: Controls, note: &str, work: impl FnOnce() -> Done + Send + 'static) {
+    if IS_BUSY.get() {
+        return;
+    }
+    set_busy(controls, true);
+    processes::set_note(Some(note.to_owned()));
+    spawn(controls.window, work);
+}
+
+/// Nút của các tab không liên quan tới đóng app.
+fn tab_button() -> Option<Button> {
+    match super::view() {
+        View::Startup => Some(startup::button()),
+        View::Users => Some(users::button()),
+        View::Services => Some(services::button()),
+        View::Processes | View::Performance | View::Details => None,
+    }
+}
+
+/// Cập nhật nút mà giữ nguyên câu đang hiện.
+pub fn update() {
+    if let Some(controls) = processes::controls() {
+        update_button(controls);
+    }
+}
+
 /// Người dùng chọn dòng khác, hoặc dòng đang chọn đã mất.
 pub fn on_selection() {
     let Some(controls) = processes::controls() else {
         return;
     };
+    if let Some(button) = tab_button() {
+        VERDICT.set(None);
+        processes::set_note(button.note.map(str::to_owned));
+        update_button(controls);
+        return;
+    }
     let verdict = super::selection().map(|selection| check(&selection.targets));
     let note = match &verdict {
         Some(Err(refusal @ (Refusal::Locked | Refusal::Own | Refusal::NeedsAdmin))) => {
@@ -90,17 +194,27 @@ pub fn on_selection() {
 }
 
 fn update_button(controls: Controls) {
-    let verdict = VERDICT.with_borrow(|verdict| *verdict);
-    let is_shell = verdict == Some(Err(Refusal::Shell));
-    let is_enabled = !IS_BUSY.get() && (verdict == Some(Ok(())) || is_shell);
-    let text = if is_shell {
-        w!("Khởi động lại")
-    } else {
-        w!("Đóng app")
-    };
+    let button = tab_button().unwrap_or_else(|| {
+        let verdict = VERDICT.with_borrow(|verdict| *verdict);
+        let is_shell = verdict == Some(Err(Refusal::Shell));
+        Button {
+            text: match is_shell {
+                true => w!("Khởi động lại"),
+                false => w!("Đóng app"),
+            },
+            is_enabled: verdict == Some(Ok(())) || is_shell,
+            note: None,
+        }
+    });
+    let is_enabled = button.is_enabled && !IS_BUSY.get();
     // SAFETY: nút còn sống; chữ là chuỗi tĩnh.
     unsafe {
-        let _ = SetWindowTextW(controls.button, text);
+        // Hàm này được gọi theo nhịp đọc, nên chữ không đổi thì không vẽ lại nút.
+        let mut now = [0u16; 32];
+        let length = GetWindowTextW(controls.button, &mut now) as usize;
+        if now.get(..length) != Some(button.text.as_wide()) {
+            let _ = SetWindowTextW(controls.button, button.text);
+        }
         let _ = EnableWindow(controls.button, is_enabled);
     }
 }
@@ -120,7 +234,19 @@ fn set_busy(controls: Controls, is_busy: bool) {
     update_button(controls);
 }
 
-/// Nút ở góc phải dưới và phím Delete.
+/// Nút ở góc phải dưới.
+pub fn press_button(controls: Controls) {
+    match super::view() {
+        // Lệnh gửi thẳng tới cửa sổ thì không qua nút, nên phải tự kiểm tra lại.
+        View::Startup if startup::button().is_enabled => startup::press(controls),
+        View::Users if users::button().is_enabled => users::press(controls),
+        View::Services if services::button().is_enabled => services::press(controls),
+        View::Processes | View::Details => close_selected(controls),
+        _ => {}
+    }
+}
+
+/// Nút Đóng app và phím Delete.
 pub fn close_selected(controls: Controls) {
     if IS_BUSY.get() {
         return;
@@ -225,6 +351,8 @@ pub fn run_command(controls: Controls) {
 }
 
 pub fn elevate(controls: Controls) {
+    // Bản mở lên phải đọc được cài đặt mới nhất.
+    super::save_settings(controls.window);
     spawn(controls.window, || {
         Done::Elevate(match std::env::current_exe() {
             Ok(path) => run::open(&path.to_string_lossy(), super::REOPEN, true),
@@ -260,6 +388,17 @@ pub fn on_done(controls: Controls) {
                     Err(failure) => {
                         processes::set_note(None);
                         dialogs::error(controls.window, explorer_error(failure));
+                    }
+                }
+                processes::refresh();
+            }
+            Done::Change(result) => {
+                set_busy(controls, false);
+                match result {
+                    Ok(note) => processes::set_note(Some(note)),
+                    Err(error) => {
+                        processes::set_note(None);
+                        dialogs::error(controls.window, &error);
                     }
                 }
                 processes::refresh();
@@ -340,10 +479,16 @@ fn show(window: HWND) {
 
 /// Chuột phải hoặc phím Menu trên danh sách. `place` là `None` khi dùng bàn phím.
 pub fn context_menu(controls: Controls, place: Option<POINT>) {
+    let place = place.unwrap_or_else(super::selected_place);
+    match super::view() {
+        View::Startup => return startup::context_menu(controls, place),
+        View::Users => return users::context_menu(controls, place),
+        View::Services => return services::context_menu(controls, place),
+        View::Processes | View::Performance | View::Details => {}
+    }
     let Some(selection) = super::selection() else {
         return;
     };
-    let place = place.unwrap_or_else(super::selected_place);
     let verdict = check(&selection.targets);
     let allow = |is_allowed: bool| if is_allowed { MF_ENABLED } else { MF_GRAYED };
     let can_close = verdict.is_ok() && !IS_BUSY.get();
@@ -485,7 +630,7 @@ fn force_tree(controls: Controls, selection: Selection) {
     force(controls, selection, &why);
 }
 
-fn open_folder(controls: Controls, path: Option<Arc<str>>) {
+pub fn open_folder(controls: Controls, path: Option<Arc<str>>) {
     let (Some(path), Some(windows)) = (path, win::windows_folder()) else {
         return;
     };
@@ -495,7 +640,7 @@ fn open_folder(controls: Controls, path: Option<Arc<str>>) {
     });
 }
 
-fn properties(controls: Controls, path: Option<Arc<str>>) {
+pub fn properties(controls: Controls, path: Option<Arc<str>>) {
     let Some(path) = path else {
         return;
     };
@@ -515,7 +660,7 @@ fn properties(controls: Controls, path: Option<Arc<str>>) {
     }
 }
 
-fn copy(window: HWND, text: &str) {
+pub fn copy(window: HWND, text: &str) {
     let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
     // SAFETY: vùng nhớ xin đủ cho `units`. Khi SetClipboardData thành công thì vùng nhớ thuộc về
     // Windows; thất bại thì bỏ lại một vùng nhỏ, không dùng tới nữa.

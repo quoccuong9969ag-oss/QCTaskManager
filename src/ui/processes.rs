@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT};
-use windows::Win32::Graphics::Gdi::{ClientToScreen, DeleteObject, HFONT};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, DeleteObject, HFONT, InvalidateRect};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_LEFT, VK_RIGHT, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -14,17 +14,29 @@ use windows::core::{HSTRING, PWSTR, Result};
 use super::details::{Detail, Details, Request};
 use super::draw::{self, Arrow, COLUMNS, Cells, Layout, Mark};
 use super::list as rows;
-use super::{Controls, actions, message_font, performance, process_details, scale, send};
+use super::{
+    Controls, actions, message_font, performance, process_details, scale, send, services, startup,
+    table, users,
+};
 use crate::act::Target;
-use crate::model::list::{self, Column, Id, Item, Kind, Row, SECTIONS, Title};
+use crate::model::list::{self, Column, Id, Item, Kind, Numbers, Row, SECTIONS, Title};
 use crate::model::performance::Memory;
 use crate::model::text;
 use crate::read::performance::Focus;
 use crate::read::system;
-use crate::read::worker::{Data, Tick, View, Worker};
+use crate::read::worker::{Data, Extras, Tick, View, Worker};
 
-/// Độ rộng ba cột số ở 96 DPI. Cột tên lấy phần còn lại.
-const NUMBER_WIDTHS: [i32; COLUMNS - 1] = [90, 100, 170];
+/// Độ rộng cột ở 96 DPI. Cột tên lấy phần còn lại.
+fn column_width(column: Column) -> i32 {
+    match column {
+        Column::Name => MIN_NAME_WIDTH,
+        Column::Cpu => 90,
+        Column::Memory => 100,
+        Column::Transfer => 170,
+        Column::Network => 110,
+        Column::Gpu => 110,
+    }
+}
 const MIN_NAME_WIDTH: i32 = 160;
 const ROW_HEIGHT: i32 = 22;
 
@@ -42,6 +54,8 @@ struct State {
     titles: Vec<Title>,
     rows: Vec<Row>,
     view: list::View,
+    /// Các cột đang hiện, theo thứ tự.
+    columns: Vec<Column>,
     selected: Option<Id>,
     /// Đang tự chuyển lựa chọn theo dòng, không phải người dùng chọn.
     is_moving: bool,
@@ -100,6 +114,7 @@ pub fn start(
     controls: Controls,
     dpi: i32,
     worker: Worker,
+    extras: Extras,
     on_details: impl Fn() + Send + 'static,
 ) -> Result<()> {
     // Không dùng LVS_EX_DOUBLEBUFFER: khi đó danh sách vẽ vào ảnh đệm nên không biết ô nào thật sự
@@ -111,23 +126,6 @@ pub fn start(
         extended as usize,
         extended,
     );
-    for index in 0..COLUMNS {
-        let info = LVCOLUMNW {
-            mask: LVCF_FMT,
-            fmt: if index == 0 {
-                LVCFMT_LEFT
-            } else {
-                LVCFMT_RIGHT
-            },
-            ..Default::default()
-        };
-        send(
-            controls.list,
-            LVM_INSERTCOLUMNW,
-            index,
-            &raw const info as isize,
-        );
-    }
     STATE.set(Some(State {
         controls,
         dpi,
@@ -145,7 +143,9 @@ pub fn start(
             descending: false,
             search: String::new(),
             open: HashSet::new(),
+            is_compact: false,
         },
+        columns: Vec::new(),
         selected: None,
         is_moving: false,
         shown: Vec::new(),
@@ -162,14 +162,72 @@ pub fn start(
         has_generic_icon: false,
     }));
     apply_dpi(dpi);
-    update_heads();
+    set_columns(extras);
     Ok(())
+}
+
+/// Đổi chế độ Ít chi tiết hơn hoặc các cột bật thêm.
+pub fn set_extras(extras: Extras) {
+    with_state(|state| state.worker.set_extras(extras));
+    set_columns(extras);
+    rebuild(false);
+}
+
+fn set_columns(extras: Extras) {
+    let columns = list::columns(extras.is_compact, extras.network, extras.gpu);
+    let Some((list, dpi, old)) = with_state(|state| {
+        state.view.is_compact = extras.is_compact;
+        if !columns.contains(&state.view.sort) {
+            state.view.sort = Column::Name;
+            state.view.descending = false;
+        }
+        state.heads = Default::default();
+        state.shown.clear();
+        let old = std::mem::replace(&mut state.columns, columns.clone());
+        (state.controls.list, state.dpi, old.len())
+    }) else {
+        return;
+    };
+    // SAFETY: danh sách còn sống; chỉ đổi một cờ của kiểu cửa sổ.
+    unsafe {
+        let style = GetWindowLongPtrW(list, GWL_STYLE);
+        let hidden = LVS_NOCOLUMNHEADER as isize;
+        let wanted = match extras.is_compact {
+            true => style | hidden,
+            false => style & !hidden,
+        };
+        if wanted != style {
+            SetWindowLongPtrW(list, GWL_STYLE, wanted);
+        }
+    }
+    for index in (1..old).rev() {
+        send(list, LVM_DELETECOLUMN, index, 0);
+    }
+    for (index, column) in columns.iter().enumerate().skip(old.min(1)) {
+        let info = LVCOLUMNW {
+            mask: LVCF_FMT | LVCF_WIDTH,
+            fmt: match column {
+                Column::Name => LVCFMT_LEFT,
+                _ => LVCFMT_RIGHT,
+            },
+            cx: scale(column_width(*column), dpi),
+            ..Default::default()
+        };
+        send(list, LVM_INSERTCOLUMNW, index, &raw const info as isize);
+    }
+    fit_columns();
+    update_heads();
+    // SAFETY: danh sách còn sống. Số cột đổi thì mọi dòng phải vẽ lại.
+    let _ = unsafe { InvalidateRect(Some(list), None, false) };
 }
 
 /// Dừng luồng đọc và trả lại mọi thứ khi cửa sổ bị huỷ.
 pub fn stop() {
     process_details::stop();
     performance::stop();
+    drop(startup::TABLE.take());
+    drop(users::TABLE.take());
+    drop(services::TABLE.take());
     drop(STATE.take());
 }
 
@@ -189,7 +247,7 @@ pub fn apply_dpi(dpi: i32) {
     let _ = unsafe { ImageList_SetImageCount(icons, 1) };
     let mut font = message_font(dpi);
     let new = (font, spacer);
-    let Some(controls) = with_state(|state| {
+    let Some((controls, columns)) = with_state(|state| {
         state.dpi = dpi;
         state.layout = layout;
         state.icon_of.clear();
@@ -199,18 +257,18 @@ pub fn apply_dpi(dpi: i32) {
         std::mem::swap(&mut state.font, &mut font);
         std::mem::swap(&mut state.icons, &mut icons);
         std::mem::swap(&mut state.spacer, &mut spacer);
-        state.controls
+        (state.controls, state.columns.clone())
     }) else {
         return;
     };
-    for control in [
+    let others = [
         controls.tab,
         controls.search,
-        controls.list,
         controls.status,
         controls.button,
-        controls.details,
-    ] {
+        controls.mode,
+    ];
+    for control in others.into_iter().chain(super::lists(controls)) {
         send(control, WM_SETFONT, new.0.0 as usize, 1);
     }
     send(
@@ -219,9 +277,9 @@ pub fn apply_dpi(dpi: i32) {
         LVSIL_SMALL as usize,
         new.1.0,
     );
-    for (index, width) in NUMBER_WIDTHS.into_iter().enumerate() {
-        let width = scale(width, dpi) as isize;
-        send(controls.list, LVM_SETCOLUMNWIDTH, index + 1, width);
+    for (index, column) in columns.into_iter().enumerate().skip(1) {
+        let width = scale(column_width(column), dpi) as isize;
+        send(controls.list, LVM_SETCOLUMNWIDTH, index, width);
     }
     // SAFETY: ba đối tượng cũ không còn control nào dùng.
     unsafe {
@@ -270,16 +328,14 @@ pub fn focus(focus: Focus) {
     with_state(|state| state.worker.focus(focus));
 }
 
-/// Ghi nhận cửa sổ của tab vừa được tạo.
-pub fn set_controls(controls: Controls) {
+/// Ghi nhận cửa sổ của tab vừa được tạo. `list` là danh sách cần đặt phông.
+pub fn set_controls(controls: Controls, list: Option<HWND>) {
     let font = with_state(|state| {
         state.controls = controls;
         state.font
     });
-    if let Some(font) = font
-        && !controls.details.is_invalid()
-    {
-        send(controls.details, WM_SETFONT, font.0 as usize, 0);
+    if let (Some(font), Some(list)) = (font, list) {
+        send(list, WM_SETFONT, font.0 as usize, 0);
     }
 }
 
@@ -312,6 +368,9 @@ pub fn on_activate() {
     }
     process_details::on_activate();
     performance::on_activate();
+    table::on_activate(&startup::TABLE);
+    table::on_activate(&users::TABLE);
+    table::on_activate(&services::TABLE);
 }
 
 pub fn search(edit: HWND) {
@@ -321,8 +380,8 @@ pub fn search(edit: HWND) {
     let text = String::from_utf16_lossy(buffer.get(..length).unwrap_or_default()).to_lowercase();
     with_state(|state| state.view.search = text);
     match super::view() {
-        View::Details => process_details::rebuild(),
-        _ => rebuild(false),
+        View::Processes => rebuild(false),
+        view => super::rebuild(view),
     }
 }
 
@@ -384,7 +443,11 @@ fn toggle(row: usize, wanted: Option<bool>) {
 pub fn on_tick() {
     match with_state(|state| state.worker.take()).flatten() {
         None => {}
-        Some(Err(error)) => set_status(format!("Không đọc được danh sách tiến trình: {error}")),
+        Some(Err(error)) => set_status(format!("Không đọc được danh sách: {error}")),
+        // Kết quả của tab vừa rời đi có thể tới muộn; bảng của nó vẫn nhận được, không sao.
+        Some(Ok(Data::Startup(entries))) => startup::on_tick(entries),
+        Some(Ok(Data::Users(list))) => users::on_tick(list),
+        Some(Ok(Data::Services(list))) => services::on_tick(list),
         Some(Ok(Data::Performance(sample))) => {
             if let Some(memory) = &sample.memory {
                 set_status(status(memory.processes as usize, sample.memory.as_ref()));
@@ -720,28 +783,38 @@ impl State {
         let row = self.rows.get(row)?;
         let tick = self.tick.as_ref()?;
         let total = tick.memory.as_ref().map_or(0, |memory| memory.total);
-        let numbers = |private, rates| {
-            (
-                [
-                    text::cpu(rates),
-                    text::memory(private),
-                    text::transfer(rates),
-                ],
-                [
-                    text::cpu_level(rates, self.threads),
-                    text::memory_level(private, total),
-                    text::transfer_level(rates),
-                ],
-            )
+        let numbers = |numbers: &Numbers| {
+            let Numbers {
+                private,
+                rates,
+                network,
+                gpu,
+            } = *numbers;
+            let show = |column: Column| match column {
+                Column::Name => (String::new(), 0),
+                Column::Cpu => (text::cpu(rates), text::cpu_level(rates, self.threads)),
+                Column::Memory => (text::memory(private), text::memory_level(private, total)),
+                Column::Transfer => (text::transfer(rates), text::transfer_level(rates)),
+                Column::Network => (text::network(network), text::network_level(network)),
+                Column::Gpu => (text::gpu(gpu), text::gpu_level(gpu)),
+            };
+            let mut texts: [String; COLUMNS] = Default::default();
+            let mut levels = [0; COLUMNS - 1];
+            for (index, column) in self.columns.iter().enumerate().skip(1) {
+                (texts[index], levels[index - 1]) = show(*column);
+            }
+            (texts, levels)
         };
-        let (name, (texts, levels), arrow, item) = match row.kind {
+        let (name, (mut texts, levels), arrow, item) = match row.kind {
             Kind::Header { count } => {
                 let Id::Header(section) = &row.id else {
                     return None;
                 };
                 let (_, name) = SECTIONS.iter().find(|(known, _)| known == section)?;
+                let mut texts: [String; COLUMNS] = Default::default();
+                texts[0] = format!("{name} ({count})");
                 return Some(Cells {
-                    texts: [format!("{name} ({count})"), "".into(), "".into(), "".into()],
+                    texts,
                     levels: None,
                     arrow: Arrow::None,
                     is_member: false,
@@ -758,13 +831,13 @@ impl State {
                         if open { Arrow::Open } else { Arrow::Closed },
                     ),
                 };
-                (name, numbers(app.private, app.rates), arrow, item)
+                (name, numbers(&app.numbers), arrow, item)
             }
             Kind::Member { item, member } => {
                 let member = tick.items.get(item)?.members.get(member)?;
                 let title = &self.titles.get(item)?.text;
                 let name = format!("{title} (PID {})", member.key.pid);
-                let numbers = numbers(member.private, member.rates);
+                let numbers = numbers(&member.numbers);
                 (name, numbers, Arrow::None, item)
             }
         };
@@ -778,9 +851,9 @@ impl State {
                 0
             }),
         };
-        let [cpu, memory, transfer] = texts;
+        texts[0] = name;
         Some(Cells {
-            texts: [name, cpu, memory, transfer],
+            texts,
             levels: Some(levels),
             arrow,
             is_member,
@@ -791,7 +864,7 @@ impl State {
 
 /// Phần trăm của cả máy và mũi tên sắp xếp ở đầu cột.
 fn update_heads() {
-    let Some((list, texts, sort, descending)) = with_state(|state| {
+    let Some((list, heads, sort, descending)) = with_state(|state| {
         let tick = state.tick.as_ref();
         let show = |is_loading: bool, value: Option<f64>| match is_loading {
             true => text::WAITING.to_owned(),
@@ -802,21 +875,28 @@ fn update_heads() {
             let used = memory.total.saturating_sub(memory.free);
             used as f64 / memory.total.max(1) as f64 * 100.0
         });
-        let texts = [
-            "Tên".to_owned(),
-            format!("CPU {}", show(cpu.is_none(), cpu)),
-            format!("RAM {}", show(tick.is_none(), memory)),
-            format!(
+        let text = |column: Column| match column {
+            Column::Name => "Tên".to_owned(),
+            Column::Cpu => format!("CPU {}", show(cpu.is_none(), cpu)),
+            Column::Memory => format!("RAM {}", show(tick.is_none(), memory)),
+            Column::Transfer => format!(
                 "Đọc/ghi (ổ bận {})",
                 show(
                     tick.is_none_or(|tick| tick.is_disk_loading),
                     tick.and_then(|tick| tick.disk)
                 )
             ),
-        ];
+            Column::Network => "Mạng".to_owned(),
+            Column::Gpu => "Card đồ họa".to_owned(),
+        };
+        let heads: Vec<(Column, String)> = state
+            .columns
+            .iter()
+            .map(|column| (*column, text(*column)))
+            .collect();
         (
             state.controls.list,
-            texts,
+            heads,
             state.view.sort,
             state.view.descending,
         )
@@ -824,8 +904,8 @@ fn update_heads() {
         return;
     };
     let header = HWND(send(list, LVM_GETHEADER, 0, 0) as *mut _);
-    for (index, text) in texts.into_iter().enumerate() {
-        let arrow = match (list::COLUMNS[index] == sort, descending) {
+    for (index, (column, text)) in heads.into_iter().enumerate() {
+        let arrow = match (column == sort, descending) {
             (false, _) => HEADER_CONTROL_FORMAT_FLAGS(0),
             (true, true) => HDF_SORTDOWN,
             (true, false) => HDF_SORTUP,
@@ -852,7 +932,7 @@ fn update_heads() {
     }
 }
 
-fn set_status(text: String) {
+pub fn set_status(text: String) {
     with_state(|state| state.summary = text);
     show_status();
 }
@@ -901,8 +981,9 @@ pub unsafe fn on_notify(lparam: LPARAM) -> LRESULT {
             }
             LVN_COLUMNCLICK => {
                 let index = (*(lparam.0 as *const NMLISTVIEW)).iSubItem as usize;
-                if let Some(column) = list::COLUMNS.get(index) {
-                    sort_by(*column);
+                let column = with_state(|state| state.columns.get(index).copied());
+                if let Some(column) = column.flatten() {
+                    sort_by(column);
                 }
             }
             LVN_ITEMCHANGED => {
