@@ -1,12 +1,16 @@
 //! Đọc registry. Không có hàm ghi hay xoá.
 
-use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, WIN32_ERROR,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
-    REG_ROUTINE_FLAGS, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey,
-    RegEnumValueW, RegGetValueW, RegOpenKeyExW,
+    REG_DWORD, REG_ROUTINE_FLAGS, REG_VALUE_TYPE, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
+    RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegCloseKey, RegEnumValueW, RegGetValueW, RegOpenKeyExW,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
+
+use crate::model::tweak::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hive {
@@ -18,6 +22,41 @@ pub enum Hive {
 pub enum View {
     Bits64,
     Bits32,
+}
+
+/// Đọc đúng nguyên một giá trị số hoặc chữ. `Ok(None)` là không có; kiểu khác thì báo lỗi.
+pub fn lookup(hive: Hive, path: &str, name: &str) -> Result<Option<Value>, WIN32_ERROR> {
+    let root = match hive {
+        Hive::LocalMachine => HKEY_LOCAL_MACHINE,
+        Hive::CurrentUser => HKEY_CURRENT_USER,
+    };
+    let (path, name) = (HSTRING::from(path), HSTRING::from(name));
+    let mut kind = REG_VALUE_TYPE::default();
+    let mut buffer = vec![0u16; 1024];
+    let mut size = size_of_val(&buffer[..]) as u32;
+    // SAFETY: `size` là số byte của `buffer`; các chuỗi sống tới hết câu lệnh.
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            &path,
+            &name,
+            RRF_RT_REG_DWORD | RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            Some(&mut kind),
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    match status {
+        ERROR_SUCCESS if kind == REG_DWORD => Ok(Some(Value::Number(
+            u32::from(buffer[0]) | u32::from(buffer[1]) << 16,
+        ))),
+        ERROR_SUCCESS => {
+            let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
+            Ok(Some(Value::Text(String::from_utf16_lossy(&buffer[..end]))))
+        }
+        ERROR_FILE_NOT_FOUND => Ok(None),
+        status => Err(status),
+    }
 }
 
 /// Khoá đang mở, tự đóng khi hết dùng.

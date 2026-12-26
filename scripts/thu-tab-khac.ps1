@@ -97,6 +97,17 @@ try {
     Close-Own; Open-Own
     Assert "Nhớ tab mở lần cuối" ((Current-Tab) -eq 4 -and (Count 107) -gt 50) "tab $(Current-Tab), $(Count 107) dòng"
 
+    Command 243 # Tùy chọn > Tab khi mở app > Khởi động
+    Close-Own; Open-Own
+    Assert "Mở đúng tab đã chọn" ((Current-Tab) -eq 2 -and [Tabs]::IsWindowVisible((Item 108))) "tab $(Current-Tab)"
+    Show-Tab 7
+    Close-Own; Open-Own
+    Assert "Vẫn mở tab đã chọn dù tab dùng cuối là Tăng tốc" ((Current-Tab) -eq 2) "tab $(Current-Tab)"
+    Show-Tab 7
+    Command 240 # Tab dùng lần cuối
+    Close-Own; Open-Own
+    Assert "Trở lại tab dùng lần cuối" ((Current-Tab) -eq 7 -and [Tabs]::IsWindowVisible((Item 113))) "tab $(Current-Tab)"
+
     Show-Tab 0
     Assert "Cột bật thêm mặc định tắt" ((Columns) -eq 4 -and -not (Has-Session)) "$(Columns) cột"
     Command 221

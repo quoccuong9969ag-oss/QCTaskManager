@@ -49,10 +49,12 @@ pub enum View {
     Services,
     /// Vì sao chậm.
     Slow,
+    /// Tăng tốc.
+    Boost,
 }
 
 /// Theo thứ tự hiện của các tab.
-pub const VIEWS: [View; 7] = [
+pub const VIEWS: [View; 8] = [
     View::Processes,
     View::Performance,
     View::Startup,
@@ -60,6 +62,7 @@ pub const VIEWS: [View; 7] = [
     View::Details,
     View::Services,
     View::Slow,
+    View::Boost,
 ];
 const FOCUSES: [Focus; 3] = [Focus::Other, Focus::Memory, Focus::Gpu];
 
@@ -74,8 +77,8 @@ impl View {
         Duration::from_secs(match self {
             View::Startup => 10,
             View::Services => 2,
-            // Tab này chỉ dùng kết quả chẩn đoán, không đọc gì thêm.
-            View::Slow => 3600,
+            // Hai tab này không lấy gì thêm từ luồng đọc.
+            View::Slow | View::Boost => 3600,
             _ => 0,
         })
     }
@@ -618,7 +621,7 @@ impl SourceOfTicks {
                     Err(error) => Err(error.message()),
                 };
             }
-            View::Slow => {
+            View::Slow | View::Boost => {
                 self.reads = self.reads.saturating_add(1);
                 return Ok(Data::Nothing);
             }

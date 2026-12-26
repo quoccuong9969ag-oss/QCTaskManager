@@ -96,13 +96,18 @@ jobs:
           ./scripts/so-voi-taskmgr.ps1 -ChiMo
 
   thay-task-manager:
-    # Máy riêng, vì bài thử này đổi cả taskmgr.exe của máy.
+    # Máy riêng, vì hai bài thử này đổi cài đặt và cả taskmgr.exe của máy.
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - run: cargo build --locked --release --target $env:TARGET
+      - name: Thử tab Tăng tốc
+        timeout-minutes: 5
+        shell: powershell
+        run: ./scripts/thu-tang-toc.ps1
       - name: Thử thay Task Manager
+        if: always()
         timeout-minutes: 10
         shell: powershell
         run: ./scripts/thu-thay-task-manager.ps1

@@ -1,5 +1,14 @@
 # Thay đổi
 
+## 0.9.0
+- Tab Tăng tốc với năm mục: nguồn hiệu năng cao, giảm hiệu ứng hình ảnh, tắt ghi hình game, tạm dừng Windows Update 7 hoặc 35 ngày, tắt bảo vệ nhân. Mỗi mục ghi rõ được gì, mất gì và trạng thái đọc từ Windows. Không mục nào bật sẵn.
+- App nhớ cài đặt cũ trước khi đổi. Nút Hoàn tác trả lại đúng như trước, kể cả khi trước đó Windows chưa có cài đặt đó. Nơi khác đã đổi tiếp thì app hỏi, không tự trả lại.
+- Hai mục giảm bảo mật nằm riêng, luôn hỏi trước. Khi đang bật, tab Vì sao chậm nhắc kèm nút Hoàn tác.
+- Mục máy không có, đang tắt sẵn hoặc do chính sách khác quản lý thì app ghi rõ và không đổi gì.
+- Thực đơn Tùy chọn > Tab khi mở app: chọn tab luôn hiện đầu tiên, hoặc tab dùng lần cuối.
+- Sửa chữ và nút bị vẽ chồng khi cuộn, và đường kẻ bị đứt dưới hàng tab.
+- Khi gỡ app, app hỏi có hoàn tác luôn các mục Tăng tốc không.
+
 ## 0.8.0
 - Thực đơn Tùy chọn > Thay Task Manager của Windows: Ctrl+Shift+Esc, thanh tác vụ, nút Start, ô Run và ô tìm đều mở QCTaskManager. Mặc định tắt, tắt lại lúc nào cũng được.
 - App chỉ được dùng thay sau khi bản chép vào Program Files tự kiểm tra đạt. Nếu app khác đang thay Task Manager thì QCTaskManager không ghi đè.

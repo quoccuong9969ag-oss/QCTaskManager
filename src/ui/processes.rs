@@ -15,8 +15,8 @@ use super::details::{Detail, Details, Request};
 use super::draw::{self, Arrow, COLUMNS, Cells, Layout, Mark};
 use super::list as rows;
 use super::{
-    Controls, actions, message_font, performance, process_details, scale, send, services, slow,
-    startup, table, users,
+    Controls, actions, boost, message_font, performance, process_details, scale, send, services,
+    slow, startup, table, users,
 };
 use crate::act::Target;
 use crate::model::list::{self, Column, Id, Item, Kind, Numbers, Row, SECTIONS, Title};
@@ -240,6 +240,7 @@ pub fn stop() {
     process_details::stop();
     performance::stop();
     slow::stop();
+    boost::stop();
     drop(startup::TABLE.take());
     drop(users::TABLE.take());
     drop(services::TABLE.take());
