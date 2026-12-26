@@ -484,7 +484,13 @@ pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
                 }
             }
         };
-        let worker = Worker::start(SPEEDS[DEFAULT_SPEED].1, first, extras, notify(WM_TICK))?;
+        timing::mark("Đọc cài đặt");
+        let is_late = std::env::var_os("QC_LATE").is_some();
+        let mut early = None;
+        if !is_late {
+            early = Some(Worker::start(SPEEDS[DEFAULT_SPEED].1, first, extras, notify(WM_TICK))?);
+        }
+        timing::mark("Bật luồng đọc");
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -498,6 +504,7 @@ pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
             lpszClassName: CLASS_NAME,
             ..Default::default()
         };
+        timing::mark("Con trỏ, icon");
         if RegisterClassExW(&class) == 0 {
             return Err(Error::from_thread());
         }
@@ -505,6 +512,7 @@ pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
         let size = *settings.current_size();
         MENU.set(create_menu()?);
         check_columns();
+        timing::mark("Thực đơn");
         let topmost = match settings.is_topmost {
             true => WS_EX_TOPMOST,
             false => WINDOW_EX_STYLE::default(),
@@ -529,6 +537,10 @@ pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
         // và việc này lâu hơn cả phần dựng và vẽ danh sách.
         let _ = ShowWindow(window, SW_SHOWNA);
         timing::mark("Hiện khung");
+        let worker = match early {
+            Some(worker) => worker,
+            None => Worker::start(SPEEDS[DEFAULT_SPEED].1, first, extras, notify(WM_TICK))?,
+        };
         let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES,

@@ -29,18 +29,18 @@ function Open($Path) {
     $null = $app.CloseMainWindow(); if (-not $app.WaitForExit(5000)) { $app.Kill() }
     "$([math]::Round($ms)) (từ lúc có tiến trình $([math]::Round($real)))"
 }
-if ($Mode) {
-    if ($Mode -like "warm*") { Start-Process cmd -ArgumentList "/c exit" -PassThru -WindowStyle Hidden | ForEach-Object { $null = $_.Handle; $_.WaitForExit() }; $null = [P]::Wait("KhongCo", 50) }
-    $path = if ($Mode -like "*own") { $own } else { $tm }
-    Write-Host "  $Mode`: $(Open $path), lần hai $(Open $path)"
-    return
-}
 $null = Open $own; $null = Open $tm
-Write-Host "--- PowerShell vừa mở, chưa hâm nóng hay đã hâm nóng"
-foreach ($i in 1..3) { foreach ($m in "cold-own", "cold-tm", "warm-own", "warm-tm") { powershell -NoProfile -File $PSCommandPath -Mode $m } }
-Write-Host "--- Xóa bộ nhớ đệm file rồi mở"
-foreach ($i in 1..6) { foreach ($path in $own, $tm) { $r = [P]::Purge(); Start-Sleep -Milliseconds 700; $null = [P]::Wait("KhongCo", 30); Write-Host "  $(Split-Path $path -Leaf): $(Open $path)   [$r]" } }
-Write-Host "--- Từng khâu, sau khi xóa bộ nhớ đệm"
-foreach ($i in 1..4) { $null = [P]::Purge(); Start-Sleep 1; Start-Process $own -ArgumentList "--do-mo", "k.txt" -Wait; Write-Host "Lượt $i"; Get-Content k.txt -Encoding UTF8 | Out-Host }
-Write-Host "--- Từng khâu, mở lại"
-Start-Process $own -ArgumentList "--do-mo", "k.txt" -Wait; Get-Content k.txt -Encoding UTF8 | Out-Host
+function Cold { $null = [P]::Purge(); Start-Sleep -Milliseconds 700; $null = [P]::Wait("KhongCo", 30) }
+Write-Host "--- Thứ tự: xóa bộ nhớ đệm, mở app thứ nhất, rồi mở ngay app thứ hai"
+foreach ($i in 1..5) {
+    Cold; $a = Open $own; $b = Open $tm; Write-Host "  qctaskmanager trước: $a, taskmgr sau: $b"
+    Cold; $a = Open $tm; $b = Open $own; Write-Host "  taskmgr trước: $a, qctaskmanager sau: $b"
+}
+Write-Host "--- Từng khâu (luồng đọc sớm / muộn)"
+$all = @{ som = @{}; muon = @{} }
+foreach ($i in 1..10) { foreach ($v in "som", "muon") {
+    if ($v -eq "muon") { $env:QC_LATE = "1" } else { Remove-Item Env:QC_LATE -ErrorAction SilentlyContinue }
+    Cold; Start-Process $own -ArgumentList "--do-mo", "k.txt" -Wait
+    foreach ($line in Get-Content k.txt -Encoding UTF8) { if ($line -match '^\s*([\d.]+) ms  (.+)$') { if (-not $all[$v][$matches[2]]) { $all[$v][$matches[2]] = @() }; $all[$v][$matches[2]] += [double]$matches[1] } }
+} }
+foreach ($v in "som", "muon") { Write-Host "Lượt $v"; $all[$v].GetEnumerator() | ForEach-Object { $s = @($_.Value | Sort-Object); [pscustomobject]@{ N = $_.Key; M = $s[[int][math]::Floor($s.Count / 2)]; A = $s -join " " } } | Sort-Object M | ForEach-Object { Write-Host "  $($_.M) ms  $($_.N)  [$($_.A)]" } }
