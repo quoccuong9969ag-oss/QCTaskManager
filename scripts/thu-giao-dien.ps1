@@ -45,13 +45,15 @@ try {
     $open = Count
     Assert "Mở rộng tất cả" ($open -ge $closed + 200) "$closed thành $open dòng"
 
-    function Measure-Slowest($Times, $Action) {
+    function Measure-Slowest($Times, $Action, $Pause = 0) {
         $worst = 0
         foreach ($index in 1..$Times) {
+            if ($Pause) { Start-Sleep -Milliseconds $Pause }
             $watch = [Diagnostics.Stopwatch]::StartNew()
             & $Action $index
             $null = [Ui]::RedrawWindow($list, $none, $none, 0x101) # RDW_INVALIDATE | RDW_UPDATENOW
             $worst = [math]::Max($worst, $watch.Elapsed.TotalMilliseconds)
+            if ($watch.Elapsed.TotalMilliseconds -ge 50) { Write-Host "  Khựng $([math]::Round($watch.Elapsed.TotalMilliseconds)) ms ở lần $index, $([math]::Round(((Get-Date) - $app.StartTime).TotalSeconds, 2)) giây sau khi mở app" }
         }
         [math]::Round($worst, 1)
     }
@@ -60,7 +62,8 @@ try {
     $header = [Ui]::SendMessage($list, 0x101F, $none, $none) # LVM_GETHEADER
     $width = [int][Ui]::SendMessage($list, 0x101D, $none, $none) # LVM_GETCOLUMNWIDTH
     $point = [IntPtr]((8 -shl 16) -bor ($width + 30))
-    $sort = Measure-Slowest 20 { $null = [Ui]::SendMessage($header, 0x201, [IntPtr]1, $point); $null = [Ui]::SendMessage($header, 0x202, $none, $point) } # Bấm cột CPU
+    # Kéo dài khoảng 8 giây, để gặp cả các nhịp chẩn đoán.
+    $sort = Measure-Slowest 160 { $null = [Ui]::SendMessage($header, 0x201, [IntPtr]1, $point); $null = [Ui]::SendMessage($header, 0x202, $none, $point) } 50 # Bấm cột CPU
     Assert "Sắp xếp, lần chậm nhất dưới 50 ms" ($sort -lt 50) "$sort ms"
 
     Command 205
