@@ -110,7 +110,6 @@ try {
     Show-Tab 7
     $page = Page
     Write-Host $page
-    Picture "ban-dau"
     $running = (Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard).SecurityServicesRunning -contains 2
     Assert "Bảo vệ nhân khớp với WMI" (($page -like "*Đang tắt sẵn.*") -ne $running) "WMI báo đang chạy: $running"
     Assert "Game Bar khớp với danh sách app" (($page -like "*Máy này không có.*") -eq (-not (Get-AppxPackage -AllUsers Microsoft.XboxGamingOverlay))) ""
@@ -156,6 +155,8 @@ try {
     $kind = (Get-Item "Registry::$pause").GetValueKind("PauseQualityUpdatesStartTime")
     $end = (Get-Date).AddDays(7)
     Assert "Hiện ngày hết hạn" ((Page) -like "*tới ngày $($end.Day)/$($end.Month)/$($end.Year)*" -and $kind -eq "String") "$kind"
+    Assert "Bấm được Hoàn tác tất cả" (Enabled 100) ""
+    Start-Sleep 1 # Nút đổi màu dần
     Picture "dang-bat"
     $defender = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
     if (Test-Path $defender) {
@@ -164,7 +165,6 @@ try {
     }
     Show-Tab 6
     Assert "Tab Vì sao chậm nhắc" ((Page 112) -like "*giảm bảo mật*Tạm dừng Windows Update*Hoàn tác*") (Page 112)
-    Picture "nhac"
     Press 5 112
     Assert "Hoàn tác từ tab Vì sao chậm" (Wait-For 10 { (Snapshot) -eq $before }) (Snapshot)
     Assert "Hết nhắc" (Wait-For 5 { (Page 112) -notlike "*giảm bảo mật*" }) ""
@@ -194,7 +194,7 @@ try {
     Show-Tab 0; Show-Tab 7
     $code = Run-Own "--tang-toc bat cap-nhat-7"
     Assert "Khóa mục, không ghi đè" ($code -eq 10 -and (Page) -like "*chính sách khác quản lý*" -and (Paused) -eq "2026-12-01") "mã $code, $(Paused)"
-    Remove-Item "Registry::$pause"
+    Remove-ItemProperty "Registry::$pause" -Name PauseQualityUpdatesStartTime # Khóa này có sẵn, chỉ bỏ giá trị vừa ghi
 
     Write-Host "--- Mục máy này không có"
     $codes = (Run-Own "--tang-toc bat game"), (Run-Own "--tang-toc bat nhan"), (Run-Own "--tang-toc bat la"), (Run-Own "--tang-toc tat cap-nhat la")

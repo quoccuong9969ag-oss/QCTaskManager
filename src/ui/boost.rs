@@ -326,8 +326,8 @@ fn ask_enable(window: HWND, item: Item, days: i64) -> bool {
                 show(tweak::today() + days)
             ),
             "Trong thời gian này máy không nhận bản vá bảo mật hằng tháng. Hết hạn thì Windows tự cập \
-             nhật lại.\n\nChưa chắc trình diệt virus của Windows còn tự nhận mẫu virus mới trong lúc tạm \
-             dừng. Bạn có thể tự cập nhật trong Windows Security > Virus & threat protection.",
+             nhật lại.\n\nChưa chắc mẫu virus mới còn tự về trong lúc tạm dừng, nhưng bạn vẫn tự cập nhật được \
+             trong Windows Security > Virus & threat protection.",
             "Tạm dừng",
         ),
         _ => (
