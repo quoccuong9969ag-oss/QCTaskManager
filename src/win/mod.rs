@@ -2,6 +2,7 @@
 
 #[cfg(target_env = "msvc")]
 mod delay_load;
+pub mod elevation;
 pub mod event;
 pub mod file_info;
 pub mod handle;

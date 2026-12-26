@@ -1,5 +1,12 @@
 # Thay đổi
 
+## 0.4.0
+- Đóng app bằng nút Đóng app, phím Delete hoặc chuột phải. App được đóng nhẹ trước, như bấm X, nên vẫn hỏi lưu file.
+- Chỉ mời buộc đóng khi app bị treo hoặc không có cửa sổ, và luôn hỏi lại trước khi làm.
+- Khóa các tiến trình mà Windows cần, kèm lý do. Nếu app đã tự đóng thì không đóng nhầm app khác.
+- Thực đơn Tệp: chạy tác vụ mới, khởi động lại Explorer, mở lại với quyền quản trị.
+- Chuột phải: mở thư mục chứa file, thuộc tính, chép dòng.
+
 ## 0.3.0
 - Tab Tiến trình: chia ba nhóm Ứng dụng, Chạy nền và Windows; gộp các tiến trình cùng app; hiện CPU, RAM, tốc độ đọc/ghi và tô màu theo mức dùng.
 - Bấm đầu cột để sắp xếp, gõ vào ô tìm để lọc (Ctrl+F), F5 để làm mới ngay, chọn tốc độ làm mới trong thực đơn Xem.

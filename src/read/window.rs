@@ -2,6 +2,7 @@
 
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible,
@@ -10,6 +11,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PCWSTR, Result, w};
 
 pub struct Window {
+    /// HWND của khung ngoài cùng.
+    pub handle: isize,
+    /// Sai khi đang có hộp thoại đè lên.
+    pub is_enabled: bool,
     pub pid: u32,
     pub is_hung: bool,
 }
@@ -57,6 +62,8 @@ fn describe(window: HWND) -> Option<Window> {
         let mut pid = 0;
         GetWindowThreadProcessId(owner, Some(&mut pid));
         (pid != 0).then(|| Window {
+            handle: window.0 as isize,
+            is_enabled: IsWindowEnabled(window).as_bool(),
             pid,
             is_hung: IsHungAppWindow(owner).as_bool(),
         })
