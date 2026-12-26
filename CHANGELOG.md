@@ -3,6 +3,7 @@
 ## 0.8.0
 - Thực đơn Tùy chọn > Thay Task Manager của Windows: Ctrl+Shift+Esc, thanh tác vụ, nút Start, ô Run và ô tìm đều mở QCTaskManager. Mặc định tắt, tắt lại lúc nào cũng được.
 - App chỉ được dùng thay sau khi bản chép vào Program Files tự kiểm tra đạt. Nếu app khác đang thay Task Manager thì QCTaskManager không ghi đè.
+- Mục riêng để xóa hẳn file Task Manager của Windows và mục lấy lại. App kiểm tra trước là Windows còn bản dự phòng, và lỗi giữa chừng thì để lại như cũ. Nếu bản cập nhật Windows đưa Task Manager trở lại, app báo một dòng, không tự xóa.
 - Có mục cập nhật bản đã cài và mục gỡ. Khi gỡ, Task Manager của Windows trở lại trước rồi app mới bị xóa.
 - File Khoi-phuc-Task-Manager.bat trong thư mục cài để lấy lại Task Manager khi app không mở được.
 - Mở app lần nữa thì cửa sổ đang có được đưa lên, kể cả khi cửa sổ đó có quyền quản trị.

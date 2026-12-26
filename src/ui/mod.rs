@@ -558,6 +558,9 @@ pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
         finish_timing(window);
         let shown = processes::controls().unwrap_or(controls);
         let _ = SetFocus(Some(body(shown, view())));
+        if !timing::is_on() {
+            replace::check_returned(controls);
+        }
         message_loop(controls)?;
     }
     if let (Some(path), Some(report)) = (timing, timing::take()) {

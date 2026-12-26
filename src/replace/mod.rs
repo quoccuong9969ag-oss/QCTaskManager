@@ -2,14 +2,16 @@
 //! giá trị `Debugger`, cài và gỡ app. Mọi vị trí đều viết cứng.
 
 mod install;
+mod original;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::act::{registry, run};
 use crate::win::elevation;
 use crate::win::registry::{Hive, Key, View};
 
 pub use install::{exe, folder, is_installed, is_outdated};
+pub use original::{has_returned, has_store, is_replaced};
 
 /// Windows chạy chương trình ghi ở đây thay cho `taskmgr.exe`, kèm đường dẫn cũ làm tham số:
 /// <https://learn.microsoft.com/windows/win32/services/debugging-a-service>
@@ -38,13 +40,18 @@ pub enum Action {
     Disable,
     Update,
     Uninstall,
+    /// Thay hẳn file của Windows.
+    ReplaceFile,
+    RestoreFile,
 }
 
-const ACTIONS: [(Action, &str); 4] = [
+const ACTIONS: [(Action, &str); 6] = [
     (Action::Enable, "bat"),
     (Action::Disable, "tat"),
     (Action::Update, "cap-nhat"),
     (Action::Uninstall, "go"),
+    (Action::ReplaceFile, "xoa-goc"),
+    (Action::RestoreFile, "tra-goc"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,19 +70,25 @@ pub enum Failure {
     NotSaved,
     /// Gỡ xong phần thay Task Manager nhưng còn sót file hoặc khoá.
     NotRemoved,
+    /// Không đặt được app vào chỗ của `taskmgr.exe`.
+    NotReplaced,
+    /// Windows không lấy lại được `taskmgr.exe` gốc.
+    NotRestored,
     /// Không mở được bản có quyền quản trị, hoặc nó dừng giữa chừng.
     Unknown,
 }
 
 /// Mã thoát bắt đầu từ đây, để không lẫn với mã lỗi chung.
 const FIRST_CODE: u8 = 10;
-const FAILURES: [Failure; 7] = [
+const FAILURES: [Failure; 9] = [
     Failure::Other,
     Failure::NotCopied,
     Failure::Newer,
     Failure::NotWorking,
     Failure::NotSaved,
     Failure::NotRemoved,
+    Failure::NotReplaced,
+    Failure::NotRestored,
     Failure::Unknown,
 ];
 
@@ -98,6 +111,14 @@ impl Failure {
             Self::NotRemoved => {
                 "Task Manager của Windows đã trở lại, nhưng chưa xoá hết file của QCTaskManager."
             }
+            Self::NotReplaced => {
+                "Không thay được Task Manager của Windows, nên đã để lại như cũ. Hãy đóng Task Manager \
+                 rồi thử lại."
+            }
+            Self::NotRestored => {
+                "Windows chưa lấy lại được Task Manager gốc, nên QCTaskManager vẫn ở lại để bạn dùng. \
+                 Hãy khởi động lại máy rồi thử lại."
+            }
             Self::Unknown => "Không làm xong được. Hãy thử lại.",
         }
     }
@@ -119,12 +140,21 @@ fn is_same(command: &str, exe: &Path) -> bool {
     command.trim().trim_matches('"').to_lowercase() == exe
 }
 
+/// File để mở lại chính app này. Bản đứng tên `taskmgr.exe` thì dùng bản đã cài, vì Windows có thể
+/// chuyển hướng tên đó và làm mất tham số.
+pub fn own_exe() -> Option<PathBuf> {
+    let own = std::env::current_exe().ok()?;
+    let name = own.file_name()?.to_string_lossy().to_lowercase();
+    let installed = exe().filter(|exe| name == "taskmgr.exe" && exe.exists());
+    Some(installed.unwrap_or(own))
+}
+
 /// Làm một việc, hỏi quyền quản trị nếu chưa có. Có thể lâu nên không gọi trên luồng giao diện.
 pub fn request(action: Action) -> Result<(), Failure> {
     if elevation::is_elevated().unwrap_or(false) {
         return perform(action);
     }
-    let own = std::env::current_exe().map_err(|_| Failure::Unknown)?;
+    let own = own_exe().ok_or(Failure::Unknown)?;
     let name = ACTIONS
         .iter()
         .find(|(known, _)| *known == action)
@@ -166,20 +196,51 @@ fn perform(action: Action) -> Result<(), Failure> {
     match action {
         Action::Enable => enable(),
         Action::Disable => disable(),
-        Action::Update => install::place().map(|_| ()),
+        Action::Update => {
+            let exe = install::place()?;
+            match is_replaced() {
+                true => without_redirect(|| original::replace(&exe)),
+                false => Ok(()),
+            }
+        }
         Action::Uninstall => {
-            // Bỏ chuyển hướng trước: không để lúc nào Task Manager trỏ vào file đã mất.
+            // Trả lại Task Manager trước: không để lúc nào nó trỏ vào file đã mất.
+            original::restore()?;
             disable()?;
             install::remove()
         }
+        Action::ReplaceFile => {
+            if state() != State::On {
+                return Err(Failure::NotReplaced);
+            }
+            let exe = install::place()?;
+            without_redirect(|| original::replace(&exe))
+        }
+        Action::RestoreFile => original::restore(),
     }
+}
+
+/// Tạm bỏ chuyển hướng trong lúc thay file, rồi bật lại nếu trước đó đang bật.
+fn without_redirect(work: impl FnOnce() -> Result<(), Failure>) -> Result<(), Failure> {
+    let was_on = state() == State::On;
+    disable()?;
+    let result = work();
+    if was_on {
+        redirect()?;
+    }
+    result
 }
 
 fn enable() -> Result<(), Failure> {
     if matches!(state(), State::Other(_)) {
         return Err(Failure::Other);
     }
-    let exe = install::place()?;
+    install::place()?;
+    redirect()
+}
+
+fn redirect() -> Result<(), Failure> {
+    let exe = exe().ok_or(Failure::NotSaved)?;
     let command = format!("\"{}\"", exe.display());
     let written = registry::write_text(Hive::LocalMachine, REDIRECT, VALUE, &command);
     if written.is_err() || state() != State::On {

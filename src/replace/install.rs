@@ -124,11 +124,15 @@ fn copy(own: &Path, folder: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Tên chưa từng dùng.
+pub fn unique(prefix: &str) -> String {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH);
+    format!("{prefix}{}", time.unwrap_or_default().as_millis())
+}
+
 /// Đổi tên bản đã cài để lấy chỗ. `None` khi chưa có bản nào.
 fn move_away(target: &Path) -> io::Result<Option<PathBuf>> {
-    let time = SystemTime::now().duration_since(UNIX_EPOCH);
-    let old = format!("{OLD_PREFIX}{}.exe", time.unwrap_or_default().as_millis());
-    let old = target.with_file_name(old);
+    let old = target.with_file_name(format!("{}.exe", unique(OLD_PREFIX)));
     match fs::rename(target, &old) {
         Ok(()) => Ok(Some(old)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -144,7 +148,8 @@ fn remove_now_or_later(path: &Path) {
     }
 }
 
-fn later(path: &Path) {
+/// Nhờ Windows xoá ở lần khởi động sau.
+pub fn later(path: &Path) {
     // SAFETY: chuỗi sống tới hết câu lệnh; đích rỗng nghĩa là xoá.
     let _ = unsafe {
         MoveFileExW(
