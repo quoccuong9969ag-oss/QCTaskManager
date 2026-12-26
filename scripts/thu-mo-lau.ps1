@@ -4,7 +4,7 @@ $ErrorActionPreference = "Stop"
 if (-not $env:GITHUB_ACTIONS) { throw "Chỉ chạy trên GitHub Actions" }
 Add-Type @"
 using System; using System.Runtime.InteropServices;
-public static class Long {
+public static class OpenLong {
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr a, IntPtr b);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr w, int id);
     [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr process, uint kind);
@@ -20,13 +20,13 @@ try {
     $window = $app.MainWindowHandle
     $samples = foreach ($round in 1..$Rounds) {
         foreach ($tab in 0..7) {
-            $null = [Long]::SendMessage([Long]::GetDlgItem($window, 104), 0x1330, [IntPtr]$tab, $none) # TCM_SETCURFOCUS
+            $null = [OpenLong]::SendMessage([OpenLong]::GetDlgItem($window, 104), 0x1330, [IntPtr]$tab, $none) # TCM_SETCURFOCUS
             Start-Sleep -Seconds ($TabMinutes * 60)
             $app.Refresh()
             if ($app.HasExited) { throw "App tự đóng ở vòng $round, tab $tab" }
             $sample = [pscustomobject]@{
                 Round = $round; Tab = $tab; Handles = $app.HandleCount; Threads = $app.Threads.Count
-                Gdi = [Long]::GetGuiResources($app.Handle, 0); User = [Long]::GetGuiResources($app.Handle, 1)
+                Gdi = [OpenLong]::GetGuiResources($app.Handle, 0); User = [OpenLong]::GetGuiResources($app.Handle, 1)
                 Ram = [math]::Round($app.PrivateMemorySize64 / 1MB, 2)
             }
             Write-Host "Vòng $round tab ${tab}: RAM cấp phát $($sample.Ram) MB, handle $($sample.Handles), luồng $($sample.Threads), GDI $($sample.Gdi), USER $($sample.User)"
