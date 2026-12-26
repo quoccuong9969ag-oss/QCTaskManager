@@ -9,8 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-latest]
-    runs-on: ${{ matrix.os }}
+        part: [1, 2, 3]
+    runs-on: windows-2022
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7

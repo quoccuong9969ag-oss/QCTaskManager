@@ -25,8 +25,8 @@ function Open($Path) {
     $w = [P]::Wait($(if ($Path -eq $own) { "QCTaskManagerMain" } else { "TaskManagerWindow" }), 30000)
     $ms = $watch.Elapsed.TotalMilliseconds
     $real = ([DateTime]::Now - $app.StartTime).TotalMilliseconds
-    Start-Sleep -Milliseconds 1500
-    $null = $app.CloseMainWindow(); if (-not $app.WaitForExit(5000)) { $app.Kill() }
+    Start-Sleep -Milliseconds 700
+    $null = $app.CloseMainWindow(); if (-not $app.WaitForExit(5000)) { Write-Host "  chưa đóng: $Path"; try { $app.Kill() } catch { Write-Host "  $_" } }
     "$([math]::Round($ms)) (từ lúc có tiến trình $([math]::Round($real)))"
 }
 $new = $own
@@ -36,8 +36,9 @@ function One($Path) { $script:own = $(if ($Path -eq $tm) { "" } else { $Path });
 $kinds = [ordered]@{ cu = $old; moi = $new; taskmgr = $tm }
 foreach ($path in $kinds.Values) { $null = One $path }
 $got = @{}; foreach ($k in $kinds.Keys) { $got[$k] = @(); $got["nong $k"] = @() }
-foreach ($i in 1..14) {
+foreach ($i in 1..12) {
     $names = @($kinds.Keys); $names = $names[($i % 3)..2] + $names[0..2] | Select-Object -Unique
     foreach ($k in $names) { Cold; $got[$k] += One $kinds[$k]; $got["nong $k"] += One $kinds[$k] }
+    Write-Host "  lượt $i"
 }
-foreach ($k in $got.Keys | Sort-Object) { $s = @($got[$k] | Sort-Object); Write-Host "  $($s[7]) ms  $k  [$($s -join ' ')]" }
+foreach ($k in $got.Keys | Sort-Object) { $s = @($got[$k] | Sort-Object); Write-Host "  $($s[6]) ms  $k  [$($s -join ' ')]" }
