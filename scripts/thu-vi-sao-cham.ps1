@@ -93,8 +93,17 @@ try {
     Start-Sleep -Seconds 2
     Open-Own
     Show-Tab 6
-    $code = 'Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Text = "Treo"; $f.Show(); [Windows.Forms.Application]::DoEvents(); Start-Sleep 90'
-    $hung = Start-Process powershell -ArgumentList "-NoProfile", "-Command", $code -PassThru
+    # Sleep của Windows: Start-Sleep vẫn trả lời thông điệp nên cửa sổ không bị coi là treo.
+    $code = @'
+$native = Add-Type -PassThru -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern void Sleep(int ms);'
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object Windows.Forms.Form
+$form.Text = "Treo"
+$form.Show()
+[Windows.Forms.Application]::DoEvents()
+$native::Sleep(90000)
+'@
+    $hung = Start-Process powershell -ArgumentList "-NoProfile", "-EncodedCommand", ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))) -PassThru
     $isFound = Wait-For 40 { (Page) -like "*(!) powershell*không phản hồi*" }
     Assert "Thấy app bị treo" $isFound (Page)
     $hung.Kill()

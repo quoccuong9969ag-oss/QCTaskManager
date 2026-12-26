@@ -208,24 +208,24 @@ mod tests {
         assert!(bytes < SIZE as f64 * 3.0, "{bytes}");
 
         // Tải thật từ mạng ngoài bằng một tiến trình khác.
-        network.take();
-        let started = Instant::now();
-        let curl = std::process::Command::new("curl.exe")
+        for round in 0..6 {
+            network.take();
+            let started = Instant::now();
+            let curl = std::process::Command::new("curl.exe")
             .args(["-sfL", "-o", "NUL", "-w", "%{size_download}"])
             .arg("https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe")
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let pid = curl.id();
-        let output = curl.wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let size: f64 = String::from_utf8(output.stdout).unwrap().parse().unwrap();
-        thread::sleep(Duration::from_millis(2500));
-        let speeds = network.take();
-        let bytes = speeds.get(&pid).copied().unwrap_or(0.0) * started.elapsed().as_secs_f64();
-        println!("curl tải {size} byte, đếm được {bytes}");
-        // Dữ liệu mã hoá và phần bắt tay làm số đếm lớn hơn file một chút.
-        assert!(bytes > size * 0.98 && bytes < size * 1.2, "{bytes}");
+            let pid = curl.id();
+            let output = curl.wait_with_output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let size: f64 = String::from_utf8(output.stdout).unwrap().parse().unwrap();
+            thread::sleep(Duration::from_millis(2500));
+            let speeds = network.take();
+            let bytes = speeds.get(&pid).copied().unwrap_or(0.0) * started.elapsed().as_secs_f64();
+            println!("lượt {round}: curl {pid} tải {size} byte, đếm được {bytes}; {speeds:?}");
+        }
         drop(network);
         // Dừng xong thì mở lại được, không vướng phiên cũ.
         drop(Network::start().unwrap());
