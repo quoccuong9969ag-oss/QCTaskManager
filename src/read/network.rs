@@ -151,14 +151,16 @@ unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
         let is_transfer = [TcpIpGuid, UdpIpGuid].contains(&header.ProviderId)
             && TRANSFERS.contains(&header.EventDescriptor.Opcode);
         #[cfg(test)]
-        *tests::KINDS
-            .lock()
-            .unwrap()
-            .entry((
-                format!("{:?}", header.ProviderId),
-                header.EventDescriptor.Opcode,
-            ))
-            .or_insert(0u32) += 1;
+        {
+            *tests::KINDS
+                .lock()
+                .unwrap()
+                .entry((
+                    format!("{:?}", header.ProviderId),
+                    header.EventDescriptor.Opcode,
+                ))
+                .or_insert(0u32) += 1;
+        }
         if !is_transfer || record.UserDataLength < 8 {
             return;
         }
@@ -235,7 +237,7 @@ mod tests {
         let begin = Instant::now();
         let mut curl = std::process::Command::new("curl.exe")
             .args(["-sL", "-o", "NUL", "-w", "%{size_download}"])
-            .arg("https://github.com/cli/cli/releases/download/v2.40.0/gh_2.40.0_windows_amd64.zip")
+            .arg("https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe")
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
