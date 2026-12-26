@@ -18,6 +18,8 @@ public static class Boost {
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr w, uint command);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out Rect r);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr w, IntPtr area, IntPtr region, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w, int x, int y, int width, int height, bool draw);
     [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint action, uint size, ref int value, uint save);
     [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint action, uint size, ref Animation value, uint save);
@@ -70,6 +72,28 @@ function Answer($Agree) {
     $null = Wait-For 5 { [Boost]::FindWindow("#32770", "QCTaskManager") -eq $none }
     $found
 }
+# Chụp đúng phần tab đang hiện trên màn hình. PrintWindow vẽ lại từ đầu nên không thấy được hình vẽ sót.
+function Screen {
+    $r = New-Object Boost+Rect
+    $null = [Boost]::GetWindowRect((Item 113), [ref]$r)
+    $image = New-Object Drawing.Bitmap ($r.Right - $r.Left), ($r.Bottom - $r.Top)
+    $canvas = [Drawing.Graphics]::FromImage($image)
+    $canvas.CopyFromScreen($r.Left, $r.Top, 0, 0, $image.Size)
+    $stream = New-Object IO.MemoryStream
+    $image.Save($stream, [Drawing.Imaging.ImageFormat]::Png)
+    [Convert]::ToBase64String($stream.ToArray())
+}
+# Hình ngay sau khi cuộn phải giống hệt hình sau khi vẽ lại hết.
+function Assert-Clean($Name) {
+    Start-Sleep -Milliseconds 600
+    $now = Screen
+    $null = [Boost]::RedrawWindow((Item 113), $none, $none, 0x185) # INVALIDATE, ERASE, ALLCHILDREN, UPDATENOW
+    Start-Sleep -Milliseconds 600
+    $clean = Screen
+    Assert "Không sót hình cũ: $Name" ($now -eq $clean) "khác lần trước: $($clean -ne $script:shown)"
+    if ($now -ne $clean) { Write-Host "ANH sot $now" }
+    $script:shown = $clean
+}
 # Ảnh thu nhỏ bằng chữ trong nhật ký, để xem được mà không phải tải file.
 function Picture($Name) {
     $r = New-Object Boost+Rect
@@ -114,6 +138,21 @@ try {
     Assert "Bảo vệ nhân khớp với WMI" (($page -like "*Đang tắt sẵn.*") -ne $running) "WMI báo đang chạy: $running"
     Assert "Game Bar khớp với danh sách app" (($page -like "*Máy này không có.*") -eq (-not (Get-AppxPackage -AllUsers Microsoft.XboxGamingOverlay))) ""
     Assert "Mở tab không đổi gì" ((Snapshot) -eq $before -and -not (Enabled 100)) (Snapshot)
+
+    Write-Host "--- Cuộn"
+    $shown = ""
+    $null = [Boost]::SetWindowPos($window, [IntPtr](-1), 0, 0, 900, 480, 0x40) # HWND_TOPMOST
+    Assert-Clean "cửa sổ thấp"
+    foreach ($step in 1..3) { $null = [Boost]::SendMessage((Item 113), 0x115, [IntPtr]1, $none) } # WM_VSCROLL, SB_LINEDOWN
+    Assert-Clean "cuộn xuống từng dòng"
+    foreach ($place in 20, 90, 60, 170) { $null = [Boost]::SendMessage((Item 113), 0x115, [IntPtr](5 + $place * 65536), $none) } # SB_THUMBTRACK
+    Assert-Clean "kéo thanh cuộn"
+    foreach ($step in 1..2) { $null = [Boost]::SendMessage((Item 113), 0x20A, [IntPtr](120 * 65536), $none) } # WM_MOUSEWHEEL
+    Assert-Clean "lăn chuột lên"
+    $null = [Boost]::MoveWindow($window, 0, 0, 560, 480, $true)
+    Assert-Clean "thu hẹp khi đang cuộn"
+    $null = [Boost]::MoveWindow($window, 0, 0, 900, 900, $true)
+    Assert-Clean "mở rộng lại"
 
     Write-Host "--- Nguồn điện"
     Press 1
