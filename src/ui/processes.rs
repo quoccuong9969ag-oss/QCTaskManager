@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{DeleteObject, HFONT, InvalidateRect};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, DeleteObject, HFONT, InvalidateRect};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_LEFT, VK_RIGHT, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -14,7 +14,8 @@ use windows::core::{HSTRING, PWSTR, Result};
 
 use super::details::{Detail, Details, Request};
 use super::draw::{self, Arrow, COLUMNS, Cells, Layout, Mark};
-use super::{Controls, message_font, scale, send};
+use super::{Controls, actions, message_font, scale, send};
+use crate::act::Target;
 use crate::model::list::{self, Column, Id, Item, Kind, Row, SECTIONS, Title, View};
 use crate::model::text;
 use crate::read::system;
@@ -40,13 +41,20 @@ struct State {
     rows: Vec<Row>,
     view: View,
     selected: Option<Id>,
+    /// Đang tự chuyển lựa chọn theo dòng, không phải người dùng chọn.
+    is_moving: bool,
     /// Những gì đang có trên màn hình, từ dòng `shown_from`.
     shown: Vec<Cells>,
     shown_from: usize,
     /// Đã bỏ qua lần vẽ vì cửa sổ bị che.
     is_stale: bool,
     heads: [String; COLUMNS],
+    /// Chữ đang hiện ở dòng trạng thái.
     status: String,
+    /// Số tiến trình và RAM của máy.
+    summary: String,
+    /// Câu về việc đóng app, hiện thay dòng trạng thái tới khi người dùng chọn dòng khác.
+    note: Option<String>,
     /// Tên app theo đường dẫn. `None` là đã hỏi mà chưa có, hoặc file không ghi tên.
     names: HashMap<Arc<str>, Option<Title>>,
     icons: HIMAGELIST,
@@ -141,11 +149,14 @@ pub fn start(
             open: HashSet::new(),
         },
         selected: None,
+        is_moving: false,
         shown: Vec::new(),
         shown_from: 0,
         is_stale: false,
         heads: Default::default(),
         status: String::new(),
+        summary: String::new(),
+        note: None,
         names: HashMap::new(),
         icons: HIMAGELIST::default(),
         spacer: HIMAGELIST::default(),
@@ -197,6 +208,7 @@ pub fn apply_dpi(dpi: i32) {
         controls.search,
         controls.list,
         controls.status,
+        controls.button,
     ] {
         send(control, WM_SETFONT, new.0.0 as usize, 1);
     }
@@ -411,6 +423,7 @@ fn should_hold() -> bool {
 
 /// Tính lại các dòng rồi vẽ phần thay đổi.
 fn rebuild(is_held: bool) {
+    let had_selection = with_state(|state| state.selected.is_some());
     let Some((list, old_count, count, selected)) = with_state(|state| {
         let State {
             tick, names, rows, ..
@@ -443,6 +456,10 @@ fn rebuild(is_held: bool) {
     if selected_row(list) != selected {
         select(list, selected);
     }
+    // App đang chọn vừa đóng.
+    if had_selection == Some(true) && selected.is_none() {
+        update_actions();
+    }
     repaint();
 }
 
@@ -464,7 +481,11 @@ fn selected_row(list: HWND) -> Option<usize> {
 
 /// Chọn lại đúng dòng cũ sau khi danh sách đổi thứ tự.
 fn select(list: HWND, row: Option<usize>) {
-    let wanted = with_state(|state| state.selected.clone()).flatten();
+    let wanted = with_state(|state| {
+        state.is_moving = true;
+        state.selected.clone()
+    })
+    .flatten();
     let mask = LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0);
     let mut item = LVITEMW {
         stateMask: mask,
@@ -476,7 +497,82 @@ fn select(list: HWND, row: Option<usize>) {
         send(list, LVM_SETITEMSTATE, row, &raw const item as isize);
     }
     // Hai lệnh trên báo LVN_ITEMCHANGED, làm mất lựa chọn đang nhớ.
-    with_state(|state| state.selected = wanted);
+    with_state(|state| {
+        state.selected = wanted;
+        state.is_moving = false;
+    });
+}
+
+/// Những gì người dùng đang chọn, để đóng hoặc xem thêm.
+pub struct Selection {
+    pub name: String,
+    pub path: Option<Arc<str>>,
+    pub targets: Vec<Target>,
+    /// Chữ của cả dòng, các cột cách nhau bằng tab.
+    pub line: String,
+}
+
+/// `None` khi chưa chọn gì hoặc đang chọn dòng tiêu đề nhóm.
+pub fn selection() -> Option<Selection> {
+    with_state(|state| {
+        let selected = state.selected.clone()?;
+        let place = state.rows.iter().position(|row| row.id == selected)?;
+        let line = state.cells(place)?.texts.join("\t");
+        let (item, member) = match state.rows[place].kind {
+            Kind::Header { .. } => return None,
+            Kind::Group { item, .. } => (item, None),
+            Kind::Member { item, member } => (item, Some(member)),
+        };
+        let app = state.tick.as_ref()?.items.get(item)?;
+        let title = &state.titles.get(item)?.text;
+        let members = match member {
+            Some(member) => std::slice::from_ref(app.members.get(member)?),
+            None => &app.members[..],
+        };
+        Some(Selection {
+            name: match member {
+                Some(_) => format!("{title} (PID {})", members[0].key.pid),
+                None => title.to_string(),
+            },
+            path: app.path.clone(),
+            targets: members
+                .iter()
+                .map(|member| Target {
+                    key: member.key,
+                    name: app.name.clone(),
+                    path: app.path.clone(),
+                })
+                .collect(),
+            line,
+        })
+    })
+    .flatten()
+}
+
+/// Chỗ mở thực đơn khi dùng bàn phím, theo toạ độ màn hình.
+pub fn selected_place() -> POINT {
+    let mut place = POINT::default();
+    if let Some((list, edge)) = with_state(|state| (state.controls.list, state.layout.arrow_right))
+    {
+        if let Some(area) = selected_row(list).and_then(|row| row_area(list, row)) {
+            place = POINT {
+                x: area.left + edge,
+                y: area.bottom,
+            };
+        }
+        // SAFETY: danh sách còn sống; `place` là biến cục bộ.
+        let _ = unsafe { ClientToScreen(list, &mut place) };
+    }
+    place
+}
+
+/// Lựa chọn vừa mất. Giữ câu thông báo, như "Đã đóng ...", chỉ khóa nút.
+fn update_actions() {
+    let note = with_state(|state| state.note.clone()).flatten();
+    actions::on_selection();
+    if note.is_some() {
+        set_note(note);
+    }
 }
 
 // ---------- Vẽ ----------
@@ -770,6 +866,22 @@ fn update_heads() {
 }
 
 fn set_status(text: String) {
+    with_state(|state| state.summary = text);
+    show_status();
+}
+
+/// `None` thì hiện lại dòng trạng thái thường.
+pub fn set_note(note: Option<String>) {
+    with_state(|state| state.note = note);
+    show_status();
+}
+
+fn show_status() {
+    let Some(text) =
+        with_state(|state| state.note.clone().unwrap_or_else(|| state.summary.clone()))
+    else {
+        return;
+    };
     let status = with_state(|state| {
         (state.status != text).then(|| {
             state.status.clone_from(&text);
@@ -804,10 +916,19 @@ pub unsafe fn on_notify(lparam: LPARAM) -> LRESULT {
             }
             LVN_ITEMCHANGED => {
                 let row = selected_row(list);
-                with_state(|state| {
+                let is_changed = with_state(|state| {
+                    if state.is_moving {
+                        return false;
+                    }
                     let row = row.and_then(|row| state.rows.get(row));
-                    state.selected = row.map(|row| row.id.clone());
+                    let selected = row.map(|row| row.id.clone());
+                    let is_changed = selected != state.selected;
+                    state.selected = selected;
+                    is_changed
                 });
+                if is_changed == Some(true) {
+                    actions::on_selection();
+                }
             }
             NM_CLICK | NM_DBLCLK => {
                 let click = &*(lparam.0 as *const NMITEMACTIVATE);

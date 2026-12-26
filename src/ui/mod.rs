@@ -1,6 +1,8 @@
 //! Cửa sổ chính: thực đơn, thanh tab, ô tìm và dòng trạng thái.
 
+mod actions;
 mod details;
+mod dialogs;
 mod draw;
 mod processes;
 
@@ -8,22 +10,25 @@ use std::ffi::OsString;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, CreateFontIndirectW, HBRUSH, HFONT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_ENDELLIPSIS};
 use windows::Win32::UI::Controls::{
     EM_SETCUEBANNER, ICC_LISTVIEW_CLASSES, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX,
     InitCommonControlsEx, NMHDR, TCIF_TEXT, TCITEMW, TCM_INSERTITEMW, WC_LISTVIEWW, WC_TABCONTROLW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, SystemParametersInfoForDpi};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_F5};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_DELETE, VK_F5,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
 
 use crate::read::worker::Worker;
-use crate::win::startup;
+use crate::win::{elevation, startup};
 
 const CLASS_NAME: PCWSTR = w!("QCTaskManagerMain");
 const TITLE: PCWSTR = w!("QCTaskManager");
@@ -37,6 +42,8 @@ const MARGIN: i32 = 8;
 const TAB_HEIGHT: i32 = 26;
 const LINE_HEIGHT: i32 = 24;
 const SEARCH_WIDTH: i32 = 200;
+const BUTTON_WIDTH: i32 = 110;
+const FOOTER_HEIGHT: i32 = 36;
 const BASE_DPI: i32 = 96;
 
 const ID_LIST: usize = 101;
@@ -48,6 +55,10 @@ const ID_TOPMOST: usize = 202;
 const ID_REFRESH: usize = 203;
 const ID_OPEN_ALL: usize = 204;
 const ID_CLOSE_ALL: usize = 205;
+const ID_CLOSE: usize = 105;
+const ID_RUN: usize = 206;
+const ID_ELEVATE: usize = 207;
+const ID_EXPLORER: usize = 208;
 const ID_SPEED: usize = 210;
 
 /// Tốc độ làm mới giống Task Manager, mili giây; 0 là tạm dừng.
@@ -63,6 +74,11 @@ const DEFAULT_SPEED: usize = 1;
 const WM_TICK: u32 = WM_APP + 1;
 /// Luồng đọc tên app và icon có kết quả mới.
 const WM_DETAILS: u32 = WM_APP + 2;
+/// Việc đóng app, chạy lệnh... ở luồng riêng đã xong.
+const WM_ACTION: u32 = WM_APP + 3;
+
+/// Tham số khi app tự mở lại với quyền quản trị: bản cũ sắp đóng nên không nhường cho nó.
+pub const REOPEN: &str = "--mo-lai";
 
 #[derive(Clone, Copy)]
 struct Controls {
@@ -71,14 +87,15 @@ struct Controls {
     search: HWND,
     list: HWND,
     status: HWND,
+    button: HWND,
 }
 
 /// Mở cửa sổ chính và chạy tới khi người dùng đóng. App đang mở thì đưa cửa sổ đó lên.
-pub fn run(timing: Option<OsString>) -> Result<()> {
+pub fn run(timing: Option<OsString>, is_reopened: bool) -> Result<()> {
     // SAFETY: các con trỏ truyền vào là hằng chuỗi tĩnh hoặc biến cục bộ còn sống khi gọi;
     // `window_proc` có đúng chữ ký mà Windows yêu cầu.
     unsafe {
-        if let Ok(window) = FindWindowW(CLASS_NAME, None) {
+        if !is_reopened && let Ok(window) = FindWindowW(CLASS_NAME, None) {
             if IsIconic(window).as_bool() {
                 let _ = ShowWindow(window, SW_RESTORE);
             }
@@ -159,6 +176,7 @@ pub fn run(timing: Option<OsString>) -> Result<()> {
             controls.search,
             controls.list,
             controls.status,
+            controls.button,
         ] {
             let _ = ShowWindow(control, SW_SHOWNA);
             let _ = UpdateWindow(control);
@@ -244,6 +262,10 @@ fn shortcut(controls: Controls, key: usize) -> bool {
             let _ = SetFocus(Some(controls.search));
             return true;
         }
+        if key == usize::from(VK_DELETE.0) && GetFocus() == controls.list {
+            actions::close_selected(controls);
+            return true;
+        }
     }
     false
 }
@@ -253,6 +275,13 @@ fn create_menu() -> Result<HMENU> {
     unsafe {
         let add = |menu: HMENU, id: usize, text: PCWSTR| AppendMenuW(menu, MF_STRING, id, text);
         let file = CreatePopupMenu()?;
+        add(file, ID_RUN, w!("&Chạy tác vụ mới..."))?;
+        add(file, ID_EXPLORER, w!("Khởi động lại &Explorer..."))?;
+        add(file, ID_ELEVATE, w!("Mở lại với quyền &quản trị"))?;
+        if elevation::is_elevated().unwrap_or(false) {
+            let _ = EnableMenuItem(file, ID_ELEVATE as u32, MF_GRAYED);
+        }
+        AppendMenuW(file, MF_SEPARATOR, 0, None)?;
         add(file, ID_EXIT, w!("T&hoát"))?;
         let options = CreatePopupMenu()?;
         add(options, ID_TOPMOST, w!("&Luôn ở trên cùng"))?;
@@ -331,9 +360,17 @@ fn create_controls(window: HWND, instance: HINSTANCE) -> Result<Controls> {
     let status = create(
         w!("STATIC"),
         w!("Đang đọc danh sách tiến trình..."),
-        WINDOW_STYLE::default(),
+        // Chữ nằm giữa theo chiều dọc, dài quá thì có dấu ba chấm.
+        WINDOW_STYLE(SS_CENTERIMAGE.0 | SS_ENDELLIPSIS.0),
         flat,
         ID_STATUS,
+    )?;
+    let button = create(
+        w!("BUTTON"),
+        w!("Đóng app"),
+        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP | WS_DISABLED,
+        flat,
+        ID_CLOSE,
     )?;
     Ok(Controls {
         window,
@@ -341,6 +378,7 @@ fn create_controls(window: HWND, instance: HINSTANCE) -> Result<Controls> {
         search,
         list,
         status,
+        button,
     })
 }
 
@@ -350,10 +388,17 @@ fn layout(controls: Controls) {
     unsafe {
         let _ = GetClientRect(controls.window, &mut area);
         let dpi = GetDpiForWindow(controls.window) as i32;
-        let [margin, tab, line, search] =
-            [MARGIN, TAB_HEIGHT, LINE_HEIGHT, SEARCH_WIDTH].map(|value| scale(value, dpi));
+        let [margin, tab, line, search, button, footer] = [
+            MARGIN,
+            TAB_HEIGHT,
+            LINE_HEIGHT,
+            SEARCH_WIDTH,
+            BUTTON_WIDTH,
+            FOOTER_HEIGHT,
+        ]
+        .map(|value| scale(value, dpi));
         let (width, height) = (area.right, area.bottom);
-        let bottom = height - line;
+        let bottom = height - footer;
         let search_left = (width - search - margin).max(0);
         let place = |control: HWND, x: i32, y: i32, width: i32, height: i32| {
             let (width, height) = (width.max(0), height.max(0));
@@ -363,13 +408,15 @@ fn layout(controls: Controls) {
         place(controls.tab, 0, margin / 2, search_left - margin, tab);
         place(controls.search, search_left, margin / 4, search, line);
         place(controls.list, 0, top, width, bottom - top);
-        let gap = margin / 2;
+        let button_left = (width - button - margin).max(0);
+        let middle = bottom + (footer - line) / 2;
+        place(controls.button, button_left, middle, button, line);
         place(
             controls.status,
             margin,
-            bottom + gap,
-            width - margin * 2,
-            line - gap,
+            middle,
+            button_left - margin * 2,
+            line,
         );
     }
     processes::fit_columns();
@@ -416,6 +463,16 @@ fn command(window: HWND, id: usize) {
                 let _ = SetWindowPos(window, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
                 CheckMenuItem(GetMenu(window), id as u32, check.0);
             }
+            ID_CLOSE | ID_RUN | ID_ELEVATE | ID_EXPLORER => {
+                if let Some(controls) = processes::controls() {
+                    match id {
+                        ID_CLOSE => actions::close_selected(controls),
+                        ID_RUN => actions::run_command(controls),
+                        ID_ELEVATE => actions::elevate(controls),
+                        _ => actions::restart_explorer(controls),
+                    }
+                }
+            }
             ID_REFRESH => processes::refresh(),
             ID_OPEN_ALL => processes::open_all(true),
             ID_CLOSE_ALL => processes::open_all(false),
@@ -448,6 +505,26 @@ extern "system" fn window_proc(
             WM_DETAILS => {
                 processes::on_details();
                 LRESULT(0)
+            }
+            WM_ACTION => {
+                if let Some(controls) = processes::controls() {
+                    actions::on_done(controls);
+                }
+                LRESULT(0)
+            }
+            WM_CONTEXTMENU => {
+                match processes::controls() {
+                    Some(controls) if controls.list.0 as usize == wparam.0 => {
+                        // -1 là mở bằng bàn phím; ngược lại là toạ độ màn hình, có thể âm.
+                        let place = (lparam.0 != -1).then_some(POINT {
+                            x: i32::from(lparam.0 as i16),
+                            y: i32::from((lparam.0 >> 16) as i16),
+                        });
+                        actions::context_menu(controls, place);
+                        LRESULT(0)
+                    }
+                    _ => DefWindowProcW(window, message, wparam, lparam),
+                }
             }
             WM_SIZE => {
                 let is_minimized = wparam.0 == SIZE_MINIMIZED as usize;

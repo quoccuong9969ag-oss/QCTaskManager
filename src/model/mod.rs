@@ -2,6 +2,7 @@
 
 pub mod group;
 pub mod list;
+pub mod rules;
 pub mod text;
 
 use std::collections::HashMap;

@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod act;
+#[cfg(windows)]
 mod export;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -19,6 +21,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
     // Mở như thường, ghi thời gian từng khâu ra file rồi tự đóng.
+    let is_reopened = command.as_deref() == Some(ui::REOPEN.as_ref());
     let timing = match &command {
         Some(arg) if arg == "--do-mo" => args.next(),
         _ => None,
@@ -47,7 +50,7 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    match ui::run(timing) {
+    match ui::run(timing, is_reopened) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             ui::show_error(&format!("Không mở được cửa sổ QCTaskManager.\n\n{error}"));
