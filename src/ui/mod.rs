@@ -10,6 +10,7 @@ mod process_details;
 mod processes;
 mod services;
 mod settings;
+mod slow;
 mod startup;
 mod table;
 mod users;
@@ -24,7 +25,7 @@ use windows::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, CreateFontIndirectW, HBRUSH, HFONT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_ENDELLIPSIS};
+use windows::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_ENDELLIPSIS, SS_NOTIFY};
 use windows::Win32::UI::Controls::{
     EM_SETCUEBANNER, ICC_LISTVIEW_CLASSES, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX,
     InitCommonControlsEx, NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL, TCM_INSERTITEMW, TCM_SETCURSEL,
@@ -70,6 +71,7 @@ const ID_STARTUP: usize = 108;
 const ID_USERS: usize = 109;
 const ID_SERVICES: usize = 110;
 const ID_MODE: usize = 111;
+const ID_SLOW: usize = 112;
 const ID_EXIT: usize = 201;
 const ID_TOPMOST: usize = 202;
 const ID_REFRESH: usize = 203;
@@ -117,6 +119,11 @@ struct Controls {
     bodies: [HWND; VIEWS.len()],
 }
 
+/// Tab là một danh sách, nên có ô tìm và nút ở góc.
+fn has_list(view: View) -> bool {
+    !matches!(view, View::Performance | View::Slow)
+}
+
 fn tab_name(view: View) -> &'static str {
     match view {
         View::Processes => "Tiến trình",
@@ -125,6 +132,7 @@ fn tab_name(view: View) -> &'static str {
         View::Users => "Người dùng",
         View::Details => "Chi tiết",
         View::Services => "Dịch vụ",
+        View::Slow => "Vì sao chậm",
     }
 }
 
@@ -186,7 +194,7 @@ fn selection() -> Option<Selection> {
     match view() {
         View::Processes => processes::selection(),
         View::Details => process_details::selection(),
-        View::Performance | View::Startup | View::Users | View::Services => None,
+        View::Performance | View::Startup | View::Users | View::Services | View::Slow => None,
     }
 }
 
@@ -196,7 +204,7 @@ fn selected_place() -> POINT {
         View::Startup => table::selected_place(&startup::TABLE),
         View::Users => table::selected_place(&users::TABLE),
         View::Services => table::selected_place(&services::TABLE),
-        View::Processes | View::Performance => processes::selected_place(),
+        View::Processes | View::Performance | View::Slow => processes::selected_place(),
     }
 }
 
@@ -209,7 +217,7 @@ fn body(controls: Controls, view: View) -> HWND {
 fn lists(controls: Controls) -> impl Iterator<Item = HWND> {
     VIEWS
         .into_iter()
-        .filter(|view| *view != View::Performance)
+        .filter(|view| has_list(*view))
         .map(move |view| body(controls, view))
         .filter(|list| !list.is_invalid())
 }
@@ -219,6 +227,7 @@ fn create_body(window: HWND, view: View, dpi: i32) -> Result<HWND> {
     match view {
         View::Processes => Err(Error::empty()), // Luôn có sẵn.
         View::Performance => performance::create(window, ID_PERFORMANCE, dpi),
+        View::Slow => slow::create(window, ID_SLOW, dpi),
         View::Details => {
             let list = list(w!("Chi tiết"), ID_DETAILS)?;
             process_details::start(list, dpi);
@@ -249,7 +258,7 @@ fn rebuild(view: View) {
         View::Startup => table::arrange(&startup::TABLE),
         View::Users => table::arrange(&users::TABLE),
         View::Services => table::arrange(&services::TABLE),
-        View::Processes | View::Performance => {}
+        View::Processes | View::Performance | View::Slow => {}
     }
 }
 
@@ -263,14 +272,14 @@ fn show_tab(wanted: View) {
             return;
         };
         controls.bodies[wanted as usize] = created;
-        let list = (wanted != View::Performance).then_some(created);
+        let list = has_list(wanted).then_some(created);
         processes::set_controls(controls, list);
     }
     let old = VIEW.replace(wanted);
     if old == wanted {
         return;
     }
-    let has_list = wanted != View::Performance;
+    let has_list = has_list(wanted);
     processes::show(wanted);
     layout(controls);
     // SAFETY: các control còn sống.
@@ -294,6 +303,14 @@ fn show_tab(wanted: View) {
     processes::on_activate();
     rebuild(wanted);
     actions::on_selection();
+}
+
+/// Mở một tab từ nơi khác thanh tab.
+fn open_tab(wanted: View) {
+    if let Some(controls) = controls() {
+        send(controls.tab, TCM_SETCURSEL, wanted as usize, 0);
+        show_tab(wanted);
+    }
 }
 
 /// Đổi giữa đầy đủ và Ít chi tiết hơn.
@@ -334,7 +351,7 @@ fn toggle_mode(controls: Controls) {
         let (width, height) = (scale(width, dpi), scale(height, dpi));
         let _ = SetWindowPos(controls.window, None, 0, 0, width, height, flags);
         layout(controls);
-        if is_compact || view != View::Performance {
+        if is_compact || has_list(view) {
             let _ = SetFocus(Some(body(controls, view)));
         }
     }
@@ -351,7 +368,7 @@ fn show_mode(controls: Controls, is_compact: bool) {
     unsafe {
         let _ = SetWindowTextW(controls.mode, text);
         let _ = ShowWindow(controls.tab, show(!is_compact));
-        let has_search = !is_compact && view() != View::Performance;
+        let has_search = !is_compact && has_list(view());
         let _ = ShowWindow(controls.search, show(has_search));
     }
 }
@@ -723,7 +740,8 @@ fn create_controls(window: HWND, instance: HINSTANCE) -> Result<Controls> {
         w!("STATIC"),
         w!("Đang đọc danh sách tiến trình..."),
         // Chữ nằm giữa theo chiều dọc, dài quá thì có dấu ba chấm.
-        WINDOW_STYLE(SS_CENTERIMAGE.0 | SS_ENDELLIPSIS.0),
+        // Bấm vào kết luận chẩn đoán thì mở tab Vì sao chậm.
+        WINDOW_STYLE(SS_CENTERIMAGE.0 | SS_ENDELLIPSIS.0 | SS_NOTIFY.0),
         flat,
         ID_STATUS,
     )?;
@@ -888,6 +906,11 @@ fn command(window: HWND, id: usize) {
                     }
                 }
             }
+            ID_STATUS => {
+                if processes::has_summary() {
+                    open_tab(View::Slow);
+                }
+            }
             ID_REFRESH => processes::refresh(),
             ID_OPEN_ALL => processes::open_all(true),
             ID_CLOSE_ALL => processes::open_all(false),
@@ -1008,6 +1031,7 @@ extern "system" fn window_proc(
                 table::apply_dpi(&users::TABLE, dpi);
                 table::apply_dpi(&services::TABLE, dpi);
                 performance::apply_dpi(dpi);
+                slow::apply_dpi(dpi);
                 let _ = SetWindowPos(
                     window,
                     None,

@@ -64,6 +64,8 @@ jobs:
         run: ./scripts/thu-giao-dien.ps1
       - name: Thử các tab Khởi động, Người dùng, Dịch vụ và phần app nhớ
         run: ./scripts/thu-tab-khac.ps1
+      - name: Thử tab Vì sao chậm
+        run: ./scripts/thu-vi-sao-cham.ps1
       - name: Thử đóng app và chạy lệnh
         run: ./scripts/thu-dong-app.ps1
       - name: Xuất số liệu

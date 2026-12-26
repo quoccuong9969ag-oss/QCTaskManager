@@ -1,5 +1,12 @@
 # Thay đổi
 
+## 0.7.0
+- Tab Vì sao chậm: nói bằng câu dễ hiểu máy đang chậm vì gì, app nào gây ra và nên làm gì. Nhận ra app bị treo, thiếu RAM, sắp hết bộ nhớ, app chiếm CPU, CPU đầy, ổ đĩa bận hoặc phản hồi chậm, và driver ngốn CPU.
+- Nút Xem tiến trình đưa thẳng tới app đó trong tab Tiến trình.
+- Kết luận nặng nhất hiện ở dòng cuối cửa sổ tại mọi tab. Bấm vào đó để mở tab Vì sao chậm.
+- Một chuyện phải kéo dài khoảng 10 giây mới được báo, để không báo nhầm. Số nào không đọc được thì app nói rõ và không kết luận.
+- Giải thích 30 tiến trình hay gặp của Windows theo tài liệu Microsoft. Tên khác thì app nói "Chưa rõ", không đoán.
+
 ## 0.6.0
 - Tab Khởi động: xem, tắt và bật app tự chạy khi đăng nhập. Chưa gồm app cài từ Microsoft Store.
 - Tab Dịch vụ: xem, chạy, dừng và khởi động lại dịch vụ. App luôn hỏi trước, kể tên dịch vụ sẽ dừng theo và không đổi kiểu khởi động.

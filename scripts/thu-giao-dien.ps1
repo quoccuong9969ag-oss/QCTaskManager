@@ -102,7 +102,7 @@ try {
     # Đổi tab 100 lần: không sót bộ đếm, luồng hay đối tượng vẽ.
     $tab = [Ui]::GetDlgItem($window, 104)
     function Show-Tab($Index) { $null = [Ui]::SendMessage($tab, 0x1330, [IntPtr]$Index, $none) } # TCM_SETCURFOCUS
-    function Use-Tabs($Times) { foreach ($index in 1..$Times) { Show-Tab ($index % 6); Start-Sleep -Milliseconds 120 }; Show-Tab 0; Start-Sleep -Seconds 1 }
+    function Use-Tabs($Times) { foreach ($index in 1..$Times) { Show-Tab ($index % 7); Start-Sleep -Milliseconds 120 }; Show-Tab 0; Start-Sleep -Seconds 1 }
     # RAM lên xuống khoảng 1 MB theo từng nhịp đọc, nên mỗi lượt lấy số thấp nhất và xem nó có tăng qua các lượt.
     $rounds = @(foreach ($round in 0..3) {
         Use-Tabs 100
@@ -113,7 +113,7 @@ try {
     $before, $after = $rounds[0], $rounds[-1]
     $rounds | ForEach-Object { Write-Host "Sau mỗi 100 lần đổi tab: $_" }
     Assert "Đổi tab thêm 300 lần không sót gì" ($after.Handles -le $before.Handles + 10 -and $after.Threads -le $before.Threads + 2 -and $after.Gdi -le $before.Gdi + 3 -and $after.User -le $before.User + 3 -and $after.Ram -le $before.Ram + 1) "handle $($before.Handles) thành $($after.Handles), RAM $(($rounds.Ram) -join ', ') MB"
-    $slowest = Measure-Slowest 12 { param($index) Show-Tab ($index % 6) }
+    $slowest = Measure-Slowest 12 { param($index) Show-Tab ($index % 7) }
     Assert "Đổi tab, lần chậm nhất dưới 50 ms" ($slowest -lt 50) "$slowest ms"
     Command 211
 

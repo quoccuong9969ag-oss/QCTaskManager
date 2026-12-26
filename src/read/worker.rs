@@ -12,6 +12,7 @@ use windows::Win32::System::Threading::IsProcessCritical;
 use windows::core::{BOOL, Result};
 
 use super::counters::{Counter, Counters, Query};
+use super::diagnose::{Known, Watcher};
 use super::network::{self, Network};
 use super::path::{Finder, Found, Source};
 use super::performance::{self, Focus};
@@ -21,6 +22,7 @@ use super::system;
 use super::user::Users;
 use super::{service, startup, window};
 use crate::model::details::{self, Status};
+use crate::model::diagnose::Report;
 use crate::model::list::{Item, Member, Meter, Numbers, Section};
 use crate::model::performance::{Facts, Memory, Sample, gpu_by_process};
 use crate::model::{self, CpuTimes, Key, Process, Snapshot, group};
@@ -45,16 +47,19 @@ pub enum View {
     Users,
     Details,
     Services,
+    /// Vì sao chậm.
+    Slow,
 }
 
 /// Theo thứ tự hiện của các tab.
-pub const VIEWS: [View; 6] = [
+pub const VIEWS: [View; 7] = [
     View::Processes,
     View::Performance,
     View::Startup,
     View::Users,
     View::Details,
     View::Services,
+    View::Slow,
 ];
 const FOCUSES: [Focus; 3] = [Focus::Other, Focus::Memory, Focus::Gpu];
 
@@ -69,6 +74,8 @@ impl View {
         Duration::from_secs(match self {
             View::Startup => 10,
             View::Services => 2,
+            // Tab này chỉ dùng kết quả chẩn đoán, không đọc gì thêm.
+            View::Slow => 3600,
             _ => 0,
         })
     }
@@ -114,6 +121,8 @@ pub enum Data {
     Startup(Vec<startup::Entry>),
     Users(Vec<User>),
     Services(Vec<service::Service>),
+    /// Tab chỉ dùng kết quả chẩn đoán.
+    Nothing,
 }
 
 /// Một nhịp của tab Chi tiết.
@@ -148,6 +157,8 @@ struct Shared {
     extras: AtomicU8,
     /// Kết quả mới nhất chưa được lấy. Cửa sổ bận thì bản cũ bị thay, không dồn lại.
     latest: Mutex<Option<std::result::Result<Data, String>>>,
+    /// Kết quả chẩn đoán mới nhất chưa được lấy.
+    report: Mutex<Option<Report>>,
 }
 
 pub struct Worker {
@@ -174,6 +185,7 @@ impl Worker {
             focus: AtomicU8::new(Focus::Other as u8),
             extras: AtomicU8::new(extras.pack()),
             latest: Mutex::new(None),
+            report: Mutex::new(None),
         });
         let for_thread = shared.clone();
         let thread = thread::spawn(move || run(&for_thread, notify));
@@ -187,6 +199,14 @@ impl Worker {
     pub fn take(&self) -> Option<std::result::Result<Data, String>> {
         self.shared
             .latest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    pub fn take_report(&self) -> Option<Report> {
+        self.shared
+            .report
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
@@ -248,6 +268,10 @@ impl Drop for Worker {
 fn run(shared: &Shared, notify: impl Fn()) {
     let mut source = SourceOfTicks::new();
     let mut expected = SECOND_READ;
+    // Lúc đọc tiếp cho tab. `None` là đang tạm dừng.
+    let mut tab_at = Some(Instant::now());
+    let mut read_at = Instant::now();
+    let mut is_woken = false;
     loop {
         if shared.is_closing.load(Ordering::Relaxed) {
             return;
@@ -256,6 +280,7 @@ fn run(shared: &Shared, notify: impl Fn()) {
             // Dừng đọc hẳn. Khi hiện lại phải đọc từ đầu để không tính cả quãng đã ẩn.
             source.forget();
             shared.event.wait(None);
+            is_woken = true;
             continue;
         }
         source.show(
@@ -264,40 +289,48 @@ fn run(shared: &Shared, notify: impl Fn()) {
             Extras::unpack(shared.extras.load(Ordering::Relaxed)),
         );
         let started = Instant::now();
-        let tick = source.read(expected);
-        *shared.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(tick);
-        notify();
-        let is_opened = source.open_counters();
-        let interval = shared.interval.load(Ordering::Relaxed);
-        let next = match (source.reads, interval) {
-            (1, _) if source.view.has_processes() || source.view == View::Performance => {
-                Some(SECOND_READ)
+        let is_tab_due = is_woken || tab_at.is_some_and(|at| at <= started);
+        if is_tab_due {
+            // Bấm làm mới lúc tạm dừng thì số tính trên cả quãng từ lần đọc trước.
+            if tab_at.is_none() {
+                expected = read_at.elapsed();
             }
-            _ if source.is_waiting() => Some(SECOND_READ),
-            (_, 0) => None,
-            (_, interval) => {
-                let interval = Duration::from_millis(interval.into());
-                Some(interval.max(source.view.slowest_need()))
-            }
-        };
-        expected = next.unwrap_or(SECOND_READ);
-        let is_woken = match next {
-            Some(next) => {
-                let left = next.saturating_sub(started.elapsed());
-                // Bộ đếm vừa mở chỉ mới có mốc; đọc lại ngay thì số rất nhiễu.
-                let left = if is_opened {
-                    left.max(SECOND_READ)
-                } else {
-                    left
-                };
-                shared.event.wait(Some(left))
-            }
-            None => shared.event.wait(None),
-        };
-        // Bấm làm mới lúc tạm dừng thì số tính trên cả quãng từ lần đọc trước.
-        if is_woken && next.is_none() {
-            expected = started.elapsed();
+            read_at = started;
+            let tick = source.read(expected);
+            *shared.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(tick);
         }
+        let interval = shared.interval.load(Ordering::Relaxed);
+        let pace = (interval > 0).then(|| Duration::from_millis(interval.into()));
+        let report = source.diagnose(pace, is_tab_due);
+        let has_report = report.is_some();
+        if has_report {
+            *shared.report.lock().unwrap_or_else(PoisonError::into_inner) = report;
+        }
+        if is_tab_due || has_report {
+            notify();
+        }
+        let is_opened = source.open_counters();
+        if is_tab_due {
+            let next = match (source.reads, pace) {
+                (1, _) if source.view.has_processes() || source.view == View::Performance => {
+                    Some(SECOND_READ)
+                }
+                _ if source.is_waiting() => Some(SECOND_READ),
+                (_, None) => None,
+                (_, Some(pace)) => Some(pace.max(source.view.slowest_need())),
+            };
+            expected = next.unwrap_or(SECOND_READ);
+            tab_at = next.map(|next| started + next);
+        }
+        if is_opened {
+            // Bộ đếm vừa mở chỉ mới có mốc; đọc lại ngay thì số rất nhiễu.
+            tab_at = tab_at.map(|at| at.max(Instant::now() + SECOND_READ));
+        }
+        let next = [tab_at, source.diagnose_at(pace)];
+        let next = next.into_iter().flatten().min();
+        is_woken = shared
+            .event
+            .wait(next.map(|at| at.saturating_duration_since(Instant::now())));
     }
 }
 
@@ -333,6 +366,9 @@ struct SourceOfTicks {
     facts: Option<Arc<Facts>>,
     /// Chỉ có khi tab Hiệu năng đang mở.
     performance: Option<performance::Reader>,
+    watcher: Watcher,
+    /// Đã báo là đang tạm dừng.
+    is_paused: bool,
     /// Số lần đọc từ khi mở, hiện lại cửa sổ hoặc đổi tab.
     reads: u32,
 }
@@ -414,6 +450,8 @@ impl SourceOfTicks {
             started: Instant::now(),
             facts: None,
             performance: None,
+            watcher: Watcher::default(),
+            is_paused: false,
             reads: 0,
         }
     }
@@ -423,6 +461,7 @@ impl SourceOfTicks {
         self.performance = None;
         self.network = None;
         self.gpu = None;
+        self.watcher.forget();
         self.reads = 0;
     }
 
@@ -430,8 +469,6 @@ impl SourceOfTicks {
     fn show(&mut self, view: View, focus: Focus, extras: Extras) {
         if self.view != view {
             self.view = view;
-            self.counters = None;
-            self.has_opened_counters = false;
             self.performance = None;
             self.reads = 0;
             if !view.has_processes() {
@@ -450,6 +487,7 @@ impl SourceOfTicks {
         if self.extras.is_compact {
             self.counters = None;
             self.has_opened_counters = false;
+            self.watcher.forget();
         }
         if !self.extras.network {
             self.network = None;
@@ -477,22 +515,25 @@ impl SourceOfTicks {
     /// Gọi sau khi đã báo kết quả, vì mở bộ đếm có thể mất tới một giây.
     /// Trả về `true` nếu vừa mở.
     fn open_counters(&mut self) -> bool {
-        if let Some(performance) = &mut self.performance {
-            return performance.open();
+        if self.performance.as_mut().is_some_and(|tab| tab.open()) {
+            return true;
         }
-        if self.view != View::Processes || self.reads < 2 {
+        if self.reads < 2 && self.view.has_processes() {
             return false;
-        }
-        if self.is_elevated && !self.has_cleaned {
-            // App từng bị tắt ngang khi đang bật cột Mạng thì phiên cũ vẫn còn.
-            self.has_cleaned = true;
-            network::clean();
         }
         let mut is_opened = false;
         if !self.extras.is_compact && !self.has_opened_counters {
             self.has_opened_counters = true;
             self.counters = Counters::new();
             is_opened = true;
+        }
+        if self.view != View::Processes {
+            return is_opened;
+        }
+        if self.is_elevated && !self.has_cleaned {
+            // App từng bị tắt ngang khi đang bật cột Mạng thì phiên cũ vẫn còn.
+            self.has_cleaned = true;
+            network::clean();
         }
         if self.extras.network && self.network.is_none() {
             self.network = Some(Network::start());
@@ -503,6 +544,59 @@ impl SourceOfTicks {
             is_opened = true;
         }
         is_opened
+    }
+
+    /// Lúc phải tự thức dậy để chẩn đoán. Tab có đọc tiến trình thì chẩn đoán đi cùng nhịp của tab.
+    fn diagnose_at(&self, pace: Option<Duration>) -> Option<Instant> {
+        let is_alone = !self.view.has_processes() && self.has_opened_counters;
+        pace.filter(|_| is_alone).map(|pace| self.watcher.due(pace))
+    }
+
+    /// `pace` là khoảng cách giữa hai lần đọc, `None` là đang tạm dừng.
+    fn diagnose(&mut self, pace: Option<Duration>, is_tab_read: bool) -> Option<Report> {
+        let Some(pace) = pace else {
+            self.watcher.forget();
+            let is_new = !std::mem::replace(&mut self.is_paused, true);
+            return is_new.then(|| Report {
+                is_paused: true,
+                ..Report::default()
+            });
+        };
+        self.is_paused = false;
+        // Bộ đếm mở sau lần đọc đầu, để danh sách hiện nhanh.
+        if !self.has_opened_counters || !self.watcher.is_due(pace) {
+            return None;
+        }
+        let own;
+        let snapshot = if self.view.has_processes() {
+            if !is_tab_read {
+                return None;
+            }
+            self.before.as_ref()?.0.clone()
+        } else {
+            own = self.reader.read().ok()?;
+            own
+        };
+        if self.view != View::Processes
+            && let Some(counters) = &self.counters
+        {
+            self.watcher.add_load(counters.read());
+        }
+        self.read_services();
+        self.learn(&snapshot.processes);
+        let (known, services) = (&self.known, &self.services);
+        self.watcher.tick(&snapshot, self.threads, pace, |index| {
+            let process = &snapshot.processes[index];
+            let info = known.get(&process.key);
+            Known {
+                group: match info {
+                    Some(info) => info.group.clone(),
+                    None => group::key(process, None),
+                },
+                path: info.and_then(|info| info.path.clone()),
+                services: services.get(&process.key.pid).map(|s| s.titles.clone()),
+            }
+        })
     }
 
     fn read(&mut self, interval: Duration) -> std::result::Result<Data, String> {
@@ -523,6 +617,10 @@ impl SourceOfTicks {
                     Ok(list) => Ok(Data::Services(list)),
                     Err(error) => Err(error.message()),
                 };
+            }
+            View::Slow => {
+                self.reads = self.reads.saturating_add(1);
+                return Ok(Data::Nothing);
             }
             _ => {}
         }
@@ -560,8 +658,11 @@ impl SourceOfTicks {
         // Lần đọc đầu sau khi hiện lại chỉ làm mốc, vì số của nó tính cả quãng đã ẩn.
         let is_disk_loading = !self.has_opened_counters || self.reads == 1;
         let disk = self.counters.as_ref().and_then(|counters| {
-            let disks = counters.read().disks?;
-            disks.iter().map(|disk| disk.busy).reduce(f64::max)
+            let load = counters.read();
+            let disks = load.disks.iter().flatten();
+            let busiest = disks.map(|disk| disk.busy).reduce(f64::max);
+            self.watcher.add_load(load);
+            busiest
         });
         let network = match &mut self.network {
             None => Shares::Waiting,
@@ -807,8 +908,13 @@ mod tests {
     use std::sync::mpsc;
 
     fn next(worker: &Worker, ready: &mpsc::Receiver<()>) -> Data {
-        ready.recv_timeout(Duration::from_secs(20)).unwrap();
-        worker.take().unwrap().unwrap()
+        loop {
+            ready.recv_timeout(Duration::from_secs(20)).unwrap();
+            // Có lần báo chỉ mang kết quả chẩn đoán.
+            if let Some(data) = worker.take() {
+                return data.unwrap();
+            }
+        }
     }
 
     fn wait(worker: &Worker, ready: &mpsc::Receiver<()>) -> Tick {
@@ -878,6 +984,56 @@ mod tests {
         while !matches!(next(&worker, &ready), Data::Services(list) if list.len() > 50) {}
         worker.show(View::Startup);
         while !matches!(next(&worker, &ready), Data::Startup(_)) {}
+    }
+
+    /// Ở tab nào và tốc độ nào thì chẩn đoán cũng phải ra kết quả, và phải thấy một luồng chạy hết sức.
+    #[test]
+    fn chan_doan_o_moi_tab() {
+        use std::sync::atomic::AtomicBool;
+        let is_done = Arc::new(AtomicBool::new(false));
+        let busy = {
+            let is_done = is_done.clone();
+            thread::spawn(move || while !is_done.load(Ordering::Relaxed) {})
+        };
+        for (view, interval) in [
+            (View::Processes, 500),
+            (View::Slow, 1000),
+            (View::Services, 4000),
+            (View::Performance, 1000),
+        ] {
+            let (send, ready) = mpsc::channel();
+            let worker = Worker::start(interval, view, Extras::default(), move || {
+                let _ = send.send(());
+            })
+            .unwrap();
+            let started = Instant::now();
+            let own = std::env::current_exe().unwrap();
+            let own = own.to_string_lossy().to_lowercase();
+            loop {
+                assert!(started.elapsed().as_secs() < 40, "{view:?}");
+                let _ = ready.recv_timeout(Duration::from_secs(20));
+                let Some(report) = worker.take_report() else {
+                    continue;
+                };
+                assert!(report.unread.is_empty(), "{view:?}: {:?}", report.unread);
+                let is_found = report
+                    .findings
+                    .iter()
+                    .any(|finding| finding.app.as_deref() == Some(own.as_str()));
+                if is_found {
+                    println!("{view:?}: {:?} {:?}", started.elapsed(), report.findings);
+                    assert!(started.elapsed().as_secs() >= 8, "{view:?}: quá sớm");
+                    break;
+                }
+            }
+            worker.set_interval(0);
+            while !worker.take_report().is_some_and(|report| report.is_paused) {
+                let _ = ready.recv_timeout(Duration::from_secs(1));
+                assert!(started.elapsed().as_secs() < 60);
+            }
+        }
+        is_done.store(true, Ordering::Relaxed);
+        busy.join().unwrap();
     }
 
     #[test]

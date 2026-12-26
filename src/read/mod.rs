@@ -1,6 +1,7 @@
 //! Đọc số liệu từ Windows. Chỉ đọc, không đổi gì.
 
 pub mod counters;
+pub mod diagnose;
 pub mod network;
 pub mod path;
 pub mod performance;
