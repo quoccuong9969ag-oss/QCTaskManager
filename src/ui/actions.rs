@@ -23,6 +23,7 @@ use crate::act::close::{self, Outcome};
 use crate::act::tune::{self, Failure, PRIORITIES};
 use crate::act::{Refusal, check, explorer, run};
 use crate::read::worker::View;
+use crate::replace::{self, Action};
 use crate::win::{self, elevation};
 
 const ID_CLOSE: usize = 1;
@@ -108,6 +109,10 @@ pub enum Done {
     Run(Result<(), run::Failure>),
     /// Đổi app khởi động, dịch vụ hoặc phiên người dùng: câu báo xong hoặc câu báo lỗi.
     Change(Result<String, String>),
+    /// Câu cần báo sau khi xem xong, nếu có.
+    Note(Option<String>),
+    /// Bật, tắt, cập nhật hoặc gỡ phần thay Task Manager.
+    Replace(Action, Result<(), replace::Failure>),
     /// Mở lại app với quyền quản trị.
     Elevate(Result<(), run::Failure>),
 }
@@ -151,6 +156,11 @@ pub fn start(controls: Controls, note: &str, work: impl FnOnce() -> Done + Send 
     set_busy(controls, true);
     processes::set_note(Some(note.to_owned()));
     spawn(controls.window, work);
+}
+
+/// Xem một việc ở luồng riêng, không khóa nút. Có gì cần nói thì hiện ở dòng trạng thái.
+pub fn check_quietly(controls: Controls, work: impl FnOnce() -> Option<String> + Send + 'static) {
+    spawn(controls.window, move || Done::Note(work()));
 }
 
 /// Nút của các tab không liên quan tới đóng app.
@@ -354,9 +364,11 @@ pub fn elevate(controls: Controls) {
     // Bản mở lên phải đọc được cài đặt mới nhất.
     super::save_settings(controls.window);
     spawn(controls.window, || {
-        Done::Elevate(match std::env::current_exe() {
-            Ok(path) => run::open(&path.to_string_lossy(), super::REOPEN, true),
-            Err(error) => Err(run::Failure::Other(error.to_string())),
+        Done::Elevate(match replace::own_exe() {
+            Some(path) => run::open(&path.to_string_lossy(), super::REOPEN, true),
+            None => Err(run::Failure::Other(
+                "Không tìm thấy file của app.".to_owned(),
+            )),
         })
     });
 }
@@ -402,6 +414,12 @@ pub fn on_done(controls: Controls) {
                     }
                 }
                 processes::refresh();
+            }
+            Done::Note(None) => {}
+            Done::Note(note) => processes::set_note(note),
+            Done::Replace(action, result) => {
+                set_busy(controls, false);
+                super::replace::finish(controls, action, result);
             }
             Done::Run(Ok(())) | Done::Run(Err(run::Failure::Cancelled)) => {}
             Done::Run(Err(run::Failure::Other(error))) => {

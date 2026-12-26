@@ -23,6 +23,13 @@ pub fn description_and_company(exe: &str) -> (Option<String>, Option<String>) {
     }
 }
 
+/// Số phiên bản ghi trong file, như `0.8.0`.
+pub fn version(exe: &str) -> Option<[u32; 3]> {
+    let text = field(&read(exe)?, "FileVersion")?;
+    let mut parts = text.split('.').map(|part| part.parse().ok());
+    Some([parts.next()??, parts.next()??, parts.next()??])
+}
+
 /// Một mục ở bảng ngôn ngữ đầu tiên.
 fn field(block: &[u64], field: &str) -> Option<String> {
     let query = |name: &str| query(block, name);

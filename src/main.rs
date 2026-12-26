@@ -10,11 +10,17 @@ mod model;
 #[cfg(windows)]
 mod read;
 #[cfg(windows)]
+mod replace;
+#[cfg(windows)]
 mod ui;
 #[cfg(windows)]
 mod win;
 
 use std::process::ExitCode;
+
+/// Tự kiểm tra mà quá lâu thì coi như hỏng.
+#[cfg(windows)]
+const SELF_CHECK_TIME: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[cfg(windows)]
 fn main() -> ExitCode {
@@ -30,7 +36,7 @@ fn main() -> ExitCode {
         win::startup::enable();
         win::startup::mark("Windows nạp xong app");
     }
-    if command.is_some_and(|arg| arg == "--xuat") {
+    if command.as_deref() == Some("--xuat".as_ref()) {
         let result = match args.next() {
             Some(path) => export::run(path.as_ref()),
             None => Err("Thiếu đường dẫn file sau --xuat".to_owned()),
@@ -43,6 +49,25 @@ fn main() -> ExitCode {
             }
         };
     }
+    // Khi thay Task Manager, Windows đưa đường dẫn taskmgr.exe làm tham số đầu; app bỏ qua nó.
+    if command.as_deref() == Some(replace::COMMAND.as_ref()) {
+        let name = args.next();
+        return ExitCode::from(replace::run_command(
+            name.as_deref().and_then(|name| name.to_str()),
+        ));
+    }
+    if command.as_deref() == Some(replace::UNINSTALL.as_ref()) {
+        ui::uninstall();
+        return ExitCode::SUCCESS;
+    }
+    let is_checking = command.as_deref() == Some(replace::SELF_CHECK.as_ref());
+    if is_checking {
+        win::startup::enable();
+        std::thread::spawn(|| {
+            std::thread::sleep(SELF_CHECK_TIME);
+            std::process::exit(1);
+        });
+    }
     if !win::version::is_supported() {
         ui::show_error(
             "QCTaskManager cần Windows 10 bản 2004 (build 19041) trở lên.\n\
@@ -50,8 +75,9 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    match ui::run(timing, is_reopened) {
+    match ui::run(timing, is_reopened || is_checking) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(_) if is_checking => ExitCode::FAILURE,
         Err(error) => {
             ui::show_error(&format!("Không mở được cửa sổ QCTaskManager.\n\n{error}"));
             ExitCode::FAILURE
