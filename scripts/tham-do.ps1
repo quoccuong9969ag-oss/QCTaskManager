@@ -29,18 +29,15 @@ function Open($Path) {
     $null = $app.CloseMainWindow(); if (-not $app.WaitForExit(5000)) { $app.Kill() }
     "$([math]::Round($ms)) (từ lúc có tiến trình $([math]::Round($real)))"
 }
-$null = Open $own; $null = Open $tm
+$new = $own
+$old = (Resolve-Path "cu\target\x86_64-pc-windows-msvc\release\qctaskmanager.exe").Path
 function Cold { $null = [P]::Purge(); Start-Sleep -Milliseconds 700; $null = [P]::Wait("KhongCo", 30) }
-Write-Host "--- Thứ tự: xóa bộ nhớ đệm, mở app thứ nhất, rồi mở ngay app thứ hai"
-foreach ($i in 1..5) {
-    Cold; $a = Open $own; $b = Open $tm; Write-Host "  qctaskmanager trước: $a, taskmgr sau: $b"
-    Cold; $a = Open $tm; $b = Open $own; Write-Host "  taskmgr trước: $a, qctaskmanager sau: $b"
+function One($Path) { $script:own = $(if ($Path -eq $tm) { "" } else { $Path }); [int](Open $Path).Split(" ")[0] }
+$kinds = [ordered]@{ cu = $old; moi = $new; taskmgr = $tm }
+foreach ($path in $kinds.Values) { $null = One $path }
+$got = @{}; foreach ($k in $kinds.Keys) { $got[$k] = @(); $got["nong $k"] = @() }
+foreach ($i in 1..14) {
+    $names = @($kinds.Keys); $names = $names[($i % 3)..2] + $names[0..2] | Select-Object -Unique
+    foreach ($k in $names) { Cold; $got[$k] += One $kinds[$k]; $got["nong $k"] += One $kinds[$k] }
 }
-Write-Host "--- Từng khâu (luồng đọc sớm / muộn)"
-$all = @{ som = @{}; muon = @{} }
-foreach ($i in 1..10) { foreach ($v in "som", "muon") {
-    if ($v -eq "muon") { $env:QC_LATE = "1" } else { Remove-Item Env:QC_LATE -ErrorAction SilentlyContinue }
-    Cold; Start-Process $own -ArgumentList "--do-mo", "k.txt" -Wait
-    foreach ($line in Get-Content k.txt -Encoding UTF8) { if ($line -match '^\s*([\d.]+) ms  (.+)$') { if (-not $all[$v][$matches[2]]) { $all[$v][$matches[2]] = @() }; $all[$v][$matches[2]] += [double]$matches[1] } }
-} }
-foreach ($v in "som", "muon") { Write-Host "Lượt $v"; $all[$v].GetEnumerator() | ForEach-Object { $s = @($_.Value | Sort-Object); [pscustomobject]@{ N = $_.Key; M = $s[[int][math]::Floor($s.Count / 2)]; A = $s -join " " } } | Sort-Object M | ForEach-Object { Write-Host "  $($_.M) ms  $($_.N)  [$($_.A)]" } }
+foreach ($k in $got.Keys | Sort-Object) { $s = @($got[$k] | Sort-Object); Write-Host "  $($s[7]) ms  $k  [$($s -join ' ')]" }
