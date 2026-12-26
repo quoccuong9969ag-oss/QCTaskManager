@@ -5,6 +5,7 @@
 - Nút Xem tiến trình đưa thẳng tới app đó trong tab Tiến trình.
 - Kết luận nặng nhất hiện ở dòng cuối cửa sổ tại mọi tab. Bấm vào đó để mở tab Vì sao chậm.
 - Một chuyện phải kéo dài khoảng 10 giây mới được báo, để không báo nhầm. Số nào không đọc được thì app nói rõ và không kết luận.
+- Sửa cột Mạng: có lúc số liệu đến trễ vài giây, hiện 0 rồi vọt lên.
 - Giải thích 30 tiến trình hay gặp của Windows theo tài liệu Microsoft. Tên khác thì app nói "Chưa rõ", không đoán.
 
 ## 0.6.0

@@ -11,11 +11,12 @@ use std::time::Instant;
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Diagnostics::Etw::{
-    CONTROLTRACE_HANDLE, CloseTrace, ControlTraceW, EVENT_RECORD, EVENT_TRACE_CONTROL_STOP,
-    EVENT_TRACE_FLAG_NETWORK_TCPIP, EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES,
-    EVENT_TRACE_REAL_TIME_MODE, EVENT_TRACE_SYSTEM_LOGGER_MODE, OpenTraceW,
-    PROCESS_TRACE_MODE_EVENT_RECORD, PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE,
-    ProcessTrace, StartTraceW, TcpIpGuid, UdpIpGuid, WNODE_FLAG_TRACED_GUID,
+    CONTROLTRACE_HANDLE, CloseTrace, ControlTraceW, EVENT_RECORD, EVENT_TRACE_CONTROL,
+    EVENT_TRACE_CONTROL_FLUSH, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_FLAG_NETWORK_TCPIP,
+    EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE,
+    EVENT_TRACE_SYSTEM_LOGGER_MODE, OpenTraceW, PROCESS_TRACE_MODE_EVENT_RECORD,
+    PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE, ProcessTrace, StartTraceW, TcpIpGuid,
+    UdpIpGuid, WNODE_FLAG_TRACED_GUID,
 };
 use windows::core::{GUID, PCWSTR, PWSTR, w};
 
@@ -64,6 +65,10 @@ pub struct Network {
 
 /// Dừng phiên còn sót từ lần chạy trước. Không có phiên nào thì Windows chỉ báo lỗi.
 pub fn clean() {
+    control(EVENT_TRACE_CONTROL_STOP);
+}
+
+fn control(code: EVENT_TRACE_CONTROL) {
     let mut properties = Properties::new();
     // SAFETY: vùng nhớ có đúng kích thước đã khai báo, gồm chỗ cho tên phiên.
     unsafe {
@@ -71,7 +76,7 @@ pub fn clean() {
             CONTROLTRACE_HANDLE::default(),
             NAME,
             (&raw mut properties).cast(),
-            EVENT_TRACE_CONTROL_STOP,
+            code,
         );
     }
 }
@@ -119,6 +124,8 @@ impl Network {
 
     /// Byte mỗi giây theo PID, tính từ lần gọi trước.
     pub fn take(&mut self) -> HashMap<u32, f64> {
+        // Để Windows tự đẩy thì có lúc số liệu đến trễ vài giây. Phần được đẩy ở đây kịp cho nhịp sau.
+        control(EVENT_TRACE_CONTROL_FLUSH);
         let totals =
             std::mem::take(&mut *self.totals.lock().unwrap_or_else(PoisonError::into_inner));
         let seconds = self.since.elapsed().as_secs_f64().max(0.001);
@@ -207,24 +214,32 @@ mod tests {
         assert!(bytes > SIZE as f64 * 0.9, "{bytes}");
         assert!(bytes < SIZE as f64 * 3.0, "{bytes}");
 
-        // Tải thật từ mạng ngoài bằng một tiến trình khác.
-        for round in 0..6 {
-            network.take();
-            let started = Instant::now();
+        // Tải thật từ mạng ngoài bằng một tiến trình khác, nhiều lượt vì số liệu từng có lúc đến trễ.
+        for round in 1..=6 {
             let curl = std::process::Command::new("curl.exe")
-            .args(["-sfL", "-o", "NUL", "-w", "%{size_download}"])
-            .arg("https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe")
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
+                .args(["-sfL", "-o", "NUL", "-w", "%{size_download}"])
+                .arg("https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe")
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
             let pid = curl.id();
             let output = curl.wait_with_output().unwrap();
             assert!(output.status.success(), "{output:?}");
             let size: f64 = String::from_utf8(output.stdout).unwrap().parse().unwrap();
-            thread::sleep(Duration::from_millis(2500));
-            let speeds = network.take();
-            let bytes = speeds.get(&pid).copied().unwrap_or(0.0) * started.elapsed().as_secs_f64();
-            println!("lượt {round}: curl {pid} tải {size} byte, đếm được {bytes}; {speeds:?}");
+            // Đọc theo nhịp nhanh nhất của app tới khi thấy đủ.
+            let ended = Instant::now();
+            let mut bytes = 0.0;
+            while bytes < size * 0.98 && ended.elapsed().as_secs() < 10 {
+                let since = network.since;
+                bytes += network.take().get(&pid).copied().unwrap_or(0.0)
+                    * network.since.duration_since(since).as_secs_f64();
+                thread::sleep(Duration::from_millis(500));
+            }
+            let delay = ended.elapsed().as_secs_f64();
+            println!("Lượt {round}: tải {size} byte, đếm được {bytes:.0}, sau {delay:.1} giây");
+            // Dữ liệu mã hoá và phần bắt tay làm số đếm lớn hơn file một chút.
+            assert!(bytes > size * 0.98 && bytes < size * 1.2, "{bytes}");
+            assert!(delay < 2.5, "{delay}");
         }
         drop(network);
         // Dừng xong thì mở lại được, không vướng phiên cũ.
