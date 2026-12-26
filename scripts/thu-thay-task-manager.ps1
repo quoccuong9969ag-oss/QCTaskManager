@@ -63,6 +63,15 @@ function Try-Way($Name, $Do, $From = $installed) {
     & $Do | Out-Null
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $opened = Wait-For 10 { (Window) -ne $none }
+    if (-not $opened -and (Originals).Count -eq 0) {
+        # Ô tìm của Start trên máy ảo có lúc chưa kịp có kết quả nên Enter không mở gì. Task Manager gốc
+        # mở ra thì vẫn là lỗi ngay, không thử lại.
+        Write-Host "Không app nào mở, thử lại một lần: $Name"
+        [Way]::Keys([byte[]](, 0x1B)); Start-Sleep 2
+        & $Do | Out-Null
+        $watch.Restart()
+        $opened = Wait-For 10 { (Window) -ne $none }
+    }
     $time = [int]$watch.Elapsed.TotalMilliseconds
     $paths = @((Apps).Path)
     Assert $Name ($opened -and $paths.Count -eq 1 -and $paths[0] -eq $From -and (Originals).Count -eq 0) "$paths, Task Manager gốc $((Originals).Count), $time ms"
