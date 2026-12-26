@@ -176,7 +176,7 @@ $tabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Người dùng", -3), 
 $startupTab = @("Khởi động", 3)
 
 # Các tab đã làm trong QCTaskManager, theo thứ tự hiện.
-$ownTabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Khởi động", 2), @("Người dùng", 3), @("Chi tiết", 4), @("Dịch vụ", 5))
+$ownTabs = @(@("Tiến trình", 0), @("Hiệu năng", 1), @("Khởi động", 2), @("Người dùng", 3), @("Chi tiết", 4), @("Dịch vụ", 5), @("Vì sao chậm", 6))
 
 # Đang ở chế độ "Ít chi tiết hơn" thì không có tab: bấm nút mở rộng. Task Manager nhớ chế độ này khi đóng.
 function Expand-Taskmgr($Window) {

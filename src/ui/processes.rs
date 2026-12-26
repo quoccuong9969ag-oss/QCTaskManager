@@ -15,8 +15,8 @@ use super::details::{Detail, Details, Request};
 use super::draw::{self, Arrow, COLUMNS, Cells, Layout, Mark};
 use super::list as rows;
 use super::{
-    Controls, actions, message_font, performance, process_details, scale, send, services, startup,
-    table, users,
+    Controls, actions, message_font, performance, process_details, scale, send, services, slow,
+    startup, table, users,
 };
 use crate::act::Target;
 use crate::model::list::{self, Column, Id, Item, Kind, Numbers, Row, SECTIONS, Title};
@@ -69,6 +69,10 @@ struct State {
     status: String,
     /// Số tiến trình và RAM của máy.
     summary: String,
+    /// Kết luận nặng nhất của phần chẩn đoán, hiện thay `summary` ở các tab khác.
+    finding: Option<String>,
+    /// App cần chọn ngay khi có danh sách.
+    wanted: Option<Arc<str>>,
     /// Câu về việc đóng app, hiện thay dòng trạng thái tới khi người dùng chọn dòng khác.
     note: Option<String>,
     /// Tên app theo đường dẫn. `None` là đã hỏi mà chưa có, hoặc file không ghi tên.
@@ -89,6 +93,14 @@ impl Drop for State {
             let _ = ImageList_Destroy(Some(self.spacer));
             let _ = DeleteObject(self.font.into());
         }
+    }
+}
+
+impl State {
+    /// Tab Vì sao chậm đã ghi đủ, và chế độ Ít chi tiết hơn thì không chẩn đoán.
+    fn line_of_finding(&self) -> Option<&String> {
+        let is_shown = super::view() != View::Slow && !super::settings().extras.is_compact;
+        self.finding.as_ref().filter(|_| is_shown)
     }
 }
 
@@ -154,6 +166,8 @@ pub fn start(
         heads: Default::default(),
         status: String::new(),
         summary: String::new(),
+        finding: None,
+        wanted: None,
         note: None,
         names: HashMap::new(),
         icons: HIMAGELIST::default(),
@@ -225,6 +239,7 @@ fn set_columns(extras: Extras) {
 pub fn stop() {
     process_details::stop();
     performance::stop();
+    slow::stop();
     drop(startup::TABLE.take());
     drop(users::TABLE.take());
     drop(services::TABLE.take());
@@ -441,10 +456,16 @@ fn toggle(row: usize, wanted: Option<bool>) {
 // ---------- Số liệu mới ----------
 
 pub fn on_tick() {
+    if let Some(report) = with_state(|state| state.worker.take_report()).flatten() {
+        slow::on_report(&report);
+        with_state(|state| state.finding = report.summary());
+        show_status();
+    }
     match with_state(|state| state.worker.take()).flatten() {
         None => {}
         Some(Err(error)) => set_status(format!("Không đọc được danh sách: {error}")),
         // Kết quả của tab vừa rời đi có thể tới muộn; bảng của nó vẫn nhận được, không sao.
+        Some(Ok(Data::Nothing)) => set_status("Chẩn đoán mỗi 2 giây.".to_owned()),
         Some(Ok(Data::Startup(entries))) => startup::on_tick(entries),
         Some(Ok(Data::Users(list))) => users::on_tick(list),
         Some(Ok(Data::Services(list))) => services::on_tick(list),
@@ -472,6 +493,7 @@ pub fn on_tick() {
             update_heads();
             set_status(status);
             rebuild(is_held());
+            select_wanted();
         }
     }
 }
@@ -593,6 +615,40 @@ fn title(item: &Item, names: &HashMap<Arc<str>, Option<Title>>) -> Title {
     }
     let known = item.path.as_ref().and_then(|path| names.get(path)?.clone());
     known.unwrap_or_else(|| Title::new(&item.name))
+}
+
+/// Mở tab Tiến trình và chọn một app, theo khoá của nhóm.
+pub fn reveal(app: Arc<str>) {
+    // Danh sách cũ có thể thiếu app này, nên chọn sau lần đọc mới.
+    with_state(|state| state.wanted = Some(app));
+    super::open_tab(View::Processes);
+    if let Some(controls) = controls() {
+        // SAFETY: ô tìm còn sống. Lệnh này báo EN_CHANGE, nên bộ lọc cũng được xoá.
+        let _ = unsafe { SetWindowTextW(controls.search, &HSTRING::new()) };
+    }
+    refresh();
+}
+
+fn select_wanted() {
+    let Some(app) = with_state(|state| state.wanted.take()).flatten() else {
+        return;
+    };
+    let place = with_state(|state| {
+        let id = Id::Group(app);
+        let place = state.rows.iter().position(|row| row.id == id);
+        if place.is_some() {
+            state.selected = Some(id);
+        }
+        (state.controls.list, place)
+    });
+    match place {
+        Some((list, Some(row))) => {
+            rebuild(true);
+            send(list, LVM_ENSUREVISIBLE, row, 0);
+            actions::on_selection();
+        }
+        _ => set_note(Some("App này đã đóng.".to_owned())),
+    }
 }
 
 /// Chọn lại đúng dòng cũ sau khi danh sách đổi thứ tự.
@@ -937,6 +993,11 @@ pub fn set_status(text: String) {
     show_status();
 }
 
+/// Dòng trạng thái đang là một kết luận chẩn đoán.
+pub fn has_summary() -> bool {
+    with_state(|state| state.note.is_none() && state.line_of_finding().is_some()) == Some(true)
+}
+
 /// `None` thì hiện lại dòng trạng thái thường.
 pub fn set_note(note: Option<String>) {
     with_state(|state| state.note = note);
@@ -944,9 +1005,10 @@ pub fn set_note(note: Option<String>) {
 }
 
 fn show_status() {
-    let Some(text) =
-        with_state(|state| state.note.clone().unwrap_or_else(|| state.summary.clone()))
-    else {
+    let Some(text) = with_state(|state| {
+        let line = state.note.as_ref().or_else(|| state.line_of_finding());
+        line.unwrap_or(&state.summary).clone()
+    }) else {
         return;
     };
     let status = with_state(|state| {

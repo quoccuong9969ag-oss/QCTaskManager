@@ -1,0 +1,80 @@
+# Bảng giải thích tiến trình cho tab Vì sao chậm.
+# Mỗi dòng: tên file không có đuôi .exe | thư mục đúng | là gì | nên làm gì | duoc hoặc khong (đóng được không)
+# Các dòng nằm dưới link tài liệu Microsoft nói về chúng. Không có nguồn thì không thêm vào đây: app sẽ
+# nói "Chưa rõ tiến trình này là gì". Tên thư mục được đổi thành đường dẫn thật ở src/model/explain.rs.
+
+# Nguồn: https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-windows
+MsMpEng | defender | phần diệt virus Microsoft Defender | Nó đang quét file và sẽ tự nhẹ đi khi quét xong. | khong
+MpDefenderCoreService | defender | dịch vụ lõi của Microsoft Defender | Chờ thêm vài phút. | khong
+NisSrv | defender | phần kiểm tra mạng của Microsoft Defender | Chờ thêm vài phút. | khong
+MpCmdRun | defender | công cụ dòng lệnh của Microsoft Defender | Chờ nó quét hoặc cập nhật xong. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/windows/win32/search/-search-ws-protocolhandlertesting
+SearchIndexer | system32 | phần lập chỉ mục tìm kiếm của Windows | Thường chạy nhiều sau khi có nhiều file mới. Chờ nó làm xong. | khong
+SearchProtocolHost | system32 | phần đọc file cho tìm kiếm của Windows | Chờ nó lập chỉ mục xong. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/windows/win32/search/-search-ifilter-about
+SearchFilterHost | system32 | phần đọc nội dung file cho tìm kiếm của Windows | Chờ nó lập chỉ mục xong. | khong
+
+# Nguồn: https://support.microsoft.com/en-us/windows/experience/runtime-broker-is-using-too-much-memory
+RuntimeBroker | system32 | phần quản lý quyền của các app cài từ Microsoft Store | Dùng nhiều thì thường do một app Store. Đóng được, rồi khởi động lại máy. | duoc
+
+# Nguồn: https://learn.microsoft.com/en-us/troubleshoot/windows-server/system-management-components/troubleshoot-wmi-high-cpu-issues
+WmiPrvSE | wbem | phần trả lời thông tin máy cho các app theo dõi | Thường do một app khác hỏi liên tục, như app theo dõi phần cứng. Thử đóng app đó. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/windows-audio-architecture
+audiodg | system32 | phần xử lý âm thanh của Windows | Thử tắt hiệu ứng âm thanh hoặc cập nhật driver âm thanh. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/troubleshoot/windows-server/printing/spooler-xml-file-grow-spoolsv-exe-high-cpu
+spoolsv | system32 | phần quản lý lệnh in | Xem có lệnh in nào bị kẹt thì hủy lệnh đó. | khong
+
+# Nguồn: https://blogs.windows.com/windows-insider/2015/08/18/announcing-windows-10-insider-preview-build-10525/
+Memory Compression | nhan | phần nén RAM của Windows | Thường làm việc khi RAM gần đầy. Đóng bớt app. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/finding-the-process-id
+System | nhan | nhân Windows và các driver | Kéo dài thì khởi động lại máy rồi cập nhật driver. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/windows/application-management/svchost-service-refactoring
+svchost | system32 | tiến trình chạy các dịch vụ của Windows | Chờ thêm vài phút. Kéo dài thì khởi động lại máy. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/troubleshoot/windows-server/remote/terminal-server-startup-connection-application
+csrss | system32 | phần cốt lõi của Windows | Kéo dài thì khởi động lại máy. | khong
+smss | system32 | phần quản lý phiên làm việc của Windows | Kéo dài thì khởi động lại máy. | khong
+winlogon | system32 | phần đăng nhập của Windows | Kéo dài thì khởi động lại máy. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/lsaiso-process-high-cpu-usage
+lsass | system32 | phần kiểm tra đăng nhập và bảo mật của Windows | Kéo dài thì khởi động lại máy. | khong
+LsaIso | system32 | phần giữ mật khẩu an toàn của Windows | Kéo dài thì khởi động lại máy. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/archive/msdn-magazine/2007/april/aero-glass-create-special-effects-with-the-desktop-window-manager
+dwm | system32 | phần vẽ các cửa sổ lên màn hình | Thử đóng bớt cửa sổ đang phát video, hoặc cập nhật driver card đồ họa. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/windows/win32/shell/developing-with-windows-explorer
+explorer | windows | màn hình nền, thanh tác vụ và cửa sổ thư mục | Bị treo thì chọn Tệp, Khởi động lại Explorer. | duoc
+
+# Nguồn: https://learn.microsoft.com/en-us/windows/console/definitions
+conhost | system32 | phần chạy cửa sổ dòng lệnh | Đóng cửa sổ dòng lệnh không cần. | duoc
+
+# Nguồn: https://learn.microsoft.com/en-us/windows/win32/tsf/64-bit-platform-considerations
+ctfmon | system32 | phần bộ gõ và ngôn ngữ của Windows | Kéo dài thì khởi động lại máy. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/defrag
+defrag | system32 | phần tối ưu ổ đĩa, Windows tự chạy định kỳ | Chờ nó làm xong. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cleanmgr
+cleanmgr | system32 | phần dọn ổ đĩa của Windows | Chờ nó dọn xong. | duoc
+
+# Nguồn: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/msiexec
+msiexec | system32 | phần cài và gỡ app | Có app đang cài hoặc gỡ. Chờ nó làm xong. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/sfc
+sfc | system32 | phần kiểm tra và sửa file của Windows | Chờ nó làm xong. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/windows-update-hangs-updates-uninstalled
+TrustedInstaller | servicing | phần cài bản cập nhật Windows | Chờ cập nhật xong, đừng tắt máy. | khong
+
+# Nguồn: https://learn.microsoft.com/en-us/troubleshoot/windows-server/installing-updates-features-roles/wubr-troubleshooting-device-config-using-script
+CompatTelRunner | system32 | phần kiểm tra máy có hợp với bản Windows mới không | Chờ nó làm xong. | duoc
+
+# Nguồn: https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/end-user-faq
+msedgewebview2 | webview | phần hiện trang web bên trong app khác, như Teams, Outlook hoặc Widgets | Đóng app đang dùng nó. | duoc

@@ -159,7 +159,7 @@ fn tab_button() -> Option<Button> {
         View::Startup => Some(startup::button()),
         View::Users => Some(users::button()),
         View::Services => Some(services::button()),
-        View::Processes | View::Performance | View::Details => None,
+        View::Processes | View::Performance | View::Details | View::Slow => None,
     }
 }
 
@@ -484,7 +484,7 @@ pub fn context_menu(controls: Controls, place: Option<POINT>) {
         View::Startup => return startup::context_menu(controls, place),
         View::Users => return users::context_menu(controls, place),
         View::Services => return services::context_menu(controls, place),
-        View::Processes | View::Performance | View::Details => {}
+        View::Processes | View::Performance | View::Details | View::Slow => {}
     }
     let Some(selection) = super::selection() else {
         return;

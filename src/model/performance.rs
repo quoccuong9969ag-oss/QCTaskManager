@@ -199,7 +199,7 @@ fn or_unknown<T>(value: Option<T>, show: impl Fn(T) -> String) -> String {
     value.map_or(UNKNOWN.to_owned(), show)
 }
 
-fn uptime(time: Duration) -> String {
+pub fn uptime(time: Duration) -> String {
     let seconds = time.as_secs();
     let (days, hours) = (seconds / 86400, seconds / 3600 % 24);
     let clock = format!("{hours:02}:{:02}:{:02}", seconds / 60 % 60, seconds % 60);
