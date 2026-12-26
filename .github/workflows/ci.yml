@@ -100,7 +100,9 @@ jobs:
           ./scripts/so-voi-taskmgr.ps1 -Nhanh -LanDau
           if (Test-Path scripts/ket-qua-do-lan-dau.txt) { throw "Mới đo một lượt mà đã ra kết quả" }
           ./scripts/so-voi-taskmgr.ps1 -Nhanh -LanDau
-          if (-not (Select-String "mở trước: hiện cửa sổ \(ms\) \| \d+ \(\d+\) \| \d+ \(\d+\)" scripts/ket-qua-do-lan-dau.txt)) { throw "Thiếu số mở trước của một app" }
+          # Hai app, mở trước và mở sau, mỗi vị trí ba mốc: đủ sáu dòng có một số cho mỗi app.
+          $rows = @(Select-String "\| \d+ \(\d+\) \| \d+ \(\d+\) \|" scripts/ket-qua-do-lan-dau.txt)
+          if ($rows.Count -ne 6) { throw "First-open rows: $($rows.Count)" }
           ./scripts/so-voi-taskmgr.ps1 -ChiMo
 
   thay-task-manager:
