@@ -50,7 +50,7 @@ function Run-Own($Path, $Arguments) {
     if (-not $process.WaitForExit(60000)) { throw "Không xong: $Arguments" }
     $process.ExitCode
 }
-function Debugger { if (Test-Path $redirect) { (Get-Item $redirect).GetValue("Debugger") } }
+function Debugger { [Microsoft.Win32.Registry]::GetValue(($redirect -replace "^HKLM:", "HKEY_LOCAL_MACHINE"), "Debugger", $null) } # Đọc một lần, vì app có thể xóa khóa đúng lúc này
 function Is-Own($Path) { $Path -and (Get-Item $Path).VersionInfo.ProductName -eq "QCTaskManager" }
 function Apps { @(Get-Process QCTaskManager, Taskmgr -ErrorAction SilentlyContinue | Where-Object { Is-Own $_.Path }) }
 function Originals { @(Get-Process Taskmgr -ErrorAction SilentlyContinue | Where-Object { -not (Is-Own $_.Path) }) }
