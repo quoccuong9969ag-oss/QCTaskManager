@@ -167,7 +167,7 @@ QCTaskManager thắng 15 chỉ số, thua 0.
 - **Thua:** thời gian hiện cửa sổ, 157 ms so với 92 ms, mỗi app một lần. Mục B3 không bắt buộc chỉ số này, nhưng chủ dự án yêu cầu tốc độ mở phải thắng.
 - **Thắng:** danh sách có dữ liệu, 259 ms so với 606 ms.
 - **Cách đo chưa công bằng:** script luôn mở QCTaskManager trước. Trên máy ảo, sau khi xóa bộ nhớ đệm file, app nào mở trước cũng chậm hơn nhiều lần app mở ngay sau đó. Script mới đo hai lượt bật máy, mỗi lượt một app được mở trước.
-- **App cũng đã sửa sau lần đo này:** luồng đọc số liệu và biểu tượng chỉ nạp sau khi cửa sổ đã hiện.
+- **App đã sửa sau lần đo này:** luồng đọc số liệu và biểu tượng chỉ nạp sau khi cửa sổ đã hiện.
 
 Kết quả đo 26/12/2026 16:16 (chỉ tốc độ mở)
 Windows build 19044, 2 nhân, 4 luồng, RAM 7.9 GB, 124 tiến trình
@@ -186,6 +186,32 @@ Máy đã bật 1 phút. Số lượt: 2, mỗi lần đo CPU 60 giây. Số đ�
 | File exe (MB) | 1.29 | 1.15 |
 
 QCTaskManager thắng 3 chỉ số, thua 1: Lần đầu sau khi bật máy: hiện cửa sổ (ms).
+
+### Lần mở đầu tiên, sau khi sửa app và cách đo
+
+Đo trên bản phát hành 1.0.0. Thắng 6, thua 0. Khi mở trước, cửa sổ hiện sau 99 ms so với 213 ms, danh sách có dữ liệu sau 203 ms so với 885 ms. Mỗi app chỉ có một lần cho mỗi vị trí.
+
+Kết quả đo 26/12/2026 17:08 (chỉ tốc độ mở)
+Windows build 19044, 2 nhân, 4 luồng, RAM 7.9 GB, 129 tiến trình
+Máy đã bật 1 phút. Số lượt: 2 lần bật máy, mỗi lần mở lại 2 lượt. Số đầu là số giữa, trong ngoặc là từng lượt.
+
+| Chỉ số | Task Manager | QCTaskManager 1.0.0 |
+|---|---|---|
+| Lần đầu sau khi bật máy, mở trước: hiện cửa sổ (ms) | 213 (213) | 99 (99) |
+| Lần đầu sau khi bật máy, mở trước: danh sách có dữ liệu (ms) | 885 (885) | 203 (203) |
+| Lần đầu sau khi bật máy, mở trước: danh sách có dữ liệu, sớm nhất có thể (ms) | 213 (213) | 99 (99) |
+| Lần đầu sau khi bật máy, mở sau: hiện cửa sổ (ms) | 148 (148) | 45 (45) |
+| Lần đầu sau khi bật máy, mở sau: danh sách có dữ liệu (ms) | 697 (697) | 160 (160) |
+| Lần đầu sau khi bật máy, mở sau: danh sách có dữ liệu, sớm nhất có thể (ms) | 148 (148) | 47 (47) |
+| Lần đầu sau khi bật máy, mở sau: riêng một lần dò khi đã mở xong (ms) | 119 (119) | Chưa có |
+| Mở lại: hiện cửa sổ (ms) | 51 (49; 51; 52; 49) | 31 (31; 35; 31; 31) |
+| Mở lại: danh sách có dữ liệu (ms) | 473 (531; 473; 458; 462) | 106 (106; 113; 105; 103) |
+| Mở lại: danh sách có dữ liệu, sớm nhất có thể (ms) | 51 (49; 51; 52; 49) | 33 (33; 37; 32; 33) |
+| Mở lại: riêng một lần dò khi đã mở xong (ms) | 119 (119; 117; 118; 120) | Chưa có |
+| Lần đầu sau khi bật máy, mở trước: riêng một lần dò khi đã mở xong (ms) | 119 (119) | Chưa có |
+| File exe (MB) | 1.29 | 1.15 |
+
+QCTaskManager thắng 6 chỉ số, thua 0.
 
 ### Các chỉ số khi máy đang dùng
 
